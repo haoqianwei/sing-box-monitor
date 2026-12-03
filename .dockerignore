@@ -1,0 +1,11 @@
+.git
+.github
+.DS_Store
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+/bin/
+/data/
+/dist/

@@ -1,0 +1,183 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"html"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/haoqianwei/sing-box-monitor/internal/wire"
+)
+
+func TestHubLifecycleAndTargetDetails(t *testing.T) {
+	const adminPassword = "test-admin-password"
+	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://127.0.0.1:8080", Password: adminPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.store.db.Close() })
+	ts := httptest.NewServer(h.routes())
+	t.Cleanup(ts.Close)
+	h.publicURL = ts.URL
+	browser := ts.Client()
+	browser.Jar, err = cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := browser.PostForm(ts.URL+"/login", url.Values{"password": {adminPassword}})
+	responseBody(t, res, err, http.StatusSeeOther)
+	res, err = browser.Get(ts.URL + "/admin")
+	panel := responseBody(t, res, err, http.StatusOK)
+	csrf := regexp.MustCompile(`name="csrf" value="([a-f0-9]{64})"`).FindStringSubmatch(panel)
+	if len(csrf) != 2 {
+		t.Fatal("could not find CSRF token in the admin form")
+	}
+	res, err = browser.PostForm(ts.URL+"/admin/nodes", url.Values{"name": {"test-node"}, "csrf": {csrf[1]}})
+	panel = html.UnescapeString(responseBody(t, res, err, http.StatusOK))
+	install := regexp.MustCompile(` install '[^']+' '([A-Za-z0-9_-]{24})' '([A-Za-z0-9_-]{43})'`).FindStringSubmatch(panel)
+	if len(install) != 3 {
+		t.Fatal("could not find the generated install command")
+	}
+	nodeID, ticket := install[1], install[2]
+	command := exec.Command("sh", "-n")
+	command.Stdin = strings.NewReader(h.command("install", nodeID, ticket))
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("generated install command has invalid shell syntax: %v (%s)", err, out)
+	}
+
+	now := time.Now()
+	enrollment := wire.Enrollment{NodeID: nodeID, Ticket: ticket, AgentToken: wire.Token(32), MonitorFrom: now.Add(-time.Minute).UnixMilli()}
+	post := func(path, token string, body any, want int) {
+		t.Helper()
+		code, err := wire.PostJSON(t.Context(), ts.Client(), ts.URL+path, token, body)
+		if code != want || (want == http.StatusNoContent && err != nil) {
+			t.Fatalf("POST %s: got %d (%v), want %d", path, code, err, want)
+		}
+	}
+	post("/api/v1/enroll", "", enrollment, http.StatusNoContent)
+	post("/api/v1/enroll", "", enrollment, http.StatusNoContent)
+	intruder := enrollment
+	intruder.AgentToken = wire.Token(32)
+	post("/api/v1/enroll", "", intruder, http.StatusUnauthorized)
+	active := 2
+	report := wire.Report{StreamOK: true, Active: &active, Connections: []wire.Connection{
+		{ID: "test-connection", SourceIP: "[2001:db8::1]:30600", StartedAt: now.UnixMilli(),
+			Inbound: "vless", Destination: "203.0.113.42:443", Domain: "target.example"},
+		{ID: "previous-enrollment", SourceIP: "198.51.100.20", StartedAt: now.Add(-2 * time.Minute).UnixMilli()},
+	}}
+	for range 2 {
+		post("/api/v1/report", enrollment.AgentToken, report, http.StatusNoContent)
+	}
+	res, err = browser.Get(ts.URL + "/?target=Target.Example")
+	details := responseBody(t, res, err, http.StatusOK)
+	for _, term := range []string{"203.0.113.42:443", "target.example", "2001:db8::1", "test-node"} {
+		if !strings.Contains(details, term) {
+			t.Errorf("details do not contain %q", term)
+		}
+	}
+	res, err = browser.Get(ts.URL + "/")
+	summary := responseBody(t, res, err, http.StatusOK)
+	if strings.Contains(summary, "198.51.100.20") || !strings.Contains(summary, "2001:db8::1") {
+		t.Fatal("summary does not respect the enrollment boundary")
+	}
+	var distinctConnections int
+	if err := h.store.db.QueryRow("SELECT count(*) FROM connections").Scan(&distinctConnections); err != nil || distinctConnections != 1 {
+		t.Fatalf("expected one unique connection, got %d (%v)", distinctConnections, err)
+	}
+
+	res, err = browser.PostForm(ts.URL+"/admin/nodes/"+nodeID+"/uninstall", url.Values{"csrf": {csrf[1]}})
+	panel = html.UnescapeString(responseBody(t, res, err, http.StatusOK))
+	removal := regexp.MustCompile(` uninstall '[^']+' '[A-Za-z0-9_-]{24}' '([A-Za-z0-9_.-]+)'`).FindStringSubmatch(panel)
+	if len(removal) != 2 {
+		t.Fatal("could not find the generated uninstall command")
+	}
+	request := wire.Uninstall{NodeID: nodeID, Ticket: removal[1]}
+	post("/api/v1/uninstall", "", request, http.StatusNoContent)
+	post("/api/v1/uninstall", "", request, http.StatusNoContent)
+	post("/api/v1/report", enrollment.AgentToken, report, http.StatusUnauthorized)
+
+	res, err = browser.Get(ts.URL + "/?target=target.example")
+	details = responseBody(t, res, err, http.StatusOK)
+	if strings.Contains(details, "203.0.113.42:443") || strings.Contains(details, "test-node") {
+		t.Fatal("removed node or target remains visible")
+	}
+	res, err = browser.PostForm(ts.URL+"/admin/nodes", url.Values{"name": {"test-node"}, "csrf": {csrf[1]}})
+	panel = html.UnescapeString(responseBody(t, res, err, http.StatusOK))
+	reinstalled := regexp.MustCompile(` install '[^']+' '([A-Za-z0-9_-]{24})' '([A-Za-z0-9_-]{43})'`).FindStringSubmatch(panel)
+	if len(reinstalled) != 3 || reinstalled[1] == nodeID {
+		t.Fatal("recreated node should have a separate identity")
+	}
+	post("/api/v1/uninstall", "", request, http.StatusNoContent)
+	nodes, err := h.store.nodes(context.Background())
+	if err != nil || len(nodes) != 1 || nodes[0].ID != reinstalled[1] {
+		t.Fatalf("old removal ticket affected the new node: %+v (%v)", nodes, err)
+	}
+}
+
+func TestReportsCannotRecreateRemovedNode(t *testing.T) {
+	s, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.db.Close() })
+	ctx := t.Context()
+	now := time.Now()
+	n, ticket, err := s.addNode(ctx, "race-test", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := wire.Token(32)
+	if err := s.enroll(ctx, wire.Enrollment{NodeID: n.ID, Ticket: ticket, AgentToken: token, MonitorFrom: now.UnixMilli()}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var work sync.WaitGroup
+	for i := range 12 {
+		work.Go(func() {
+			report := wire.Report{Connections: []wire.Connection{{ID: strconv.Itoa(i), StartedAt: now.UnixMilli(), SourceIP: "192.0.2.101"}}}
+			if err := s.report(ctx, token, report, now); err != nil && !errors.Is(err, errRejected) {
+				t.Error(err)
+			}
+		})
+	}
+	work.Go(func() {
+		if err := s.remove(ctx, n.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	work.Wait()
+	for _, table := range []string{"nodes", "connections"} {
+		var count int
+		if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s has %d rows after removal (%v)", table, count, err)
+		}
+	}
+}
+
+func responseBody(t *testing.T, response *http.Response, err error, want int) string {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	b, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != want {
+		t.Fatalf("HTTP %d, expected %d: %s", response.StatusCode, want, b)
+	}
+	return string(b)
+}

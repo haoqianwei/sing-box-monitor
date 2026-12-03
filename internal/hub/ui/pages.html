@@ -1,0 +1,291 @@
+{{define "head"}}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · sing-box Monitor</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+{{end}}
+
+{{define "logo"}}
+<span class="brand-icon" aria-hidden="true">
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+    <path d="M3 12h4l2.3-5.5L14 17l2.3-5H21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+  </svg>
+</span>
+<span class="brand-name">sing-box <strong>Monitor</strong></span>
+{{end}}
+
+{{define "shell"}}
+<a class="skip-link" href="#content">跳到主要内容</a>
+<aside class="sidebar">
+  <a class="brand" href="/" aria-label="sing-box Monitor 首页">{{template "logo"}}</a>
+  <nav class="nav" aria-label="主导航">
+    <a href="/" {{if eq .Title "连接监控"}}aria-current="page"{{end}}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 17h18M6 13l4-4 4 3 4-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      连接监控
+    </a>
+    <a href="/admin" {{if eq .Title "Agent 管理"}}aria-current="page"{{end}}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"></rect><rect x="4" y="14" width="16" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"></rect><path d="M8 7h.01M8 17h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg>
+      Agent 管理
+    </a>
+  </nav>
+  <form class="logout" action="/logout" method="post">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="nav-button" type="submit">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10 17l5-5-5-5m5 5H3m12-8h4a2 2 0 012 2v12a2 2 0 01-2 2h-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      退出登录
+    </button>
+  </form>
+</aside>
+{{end}}
+
+{{define "node-badge"}}
+<span class="badge" data-field="state" data-tone="{{.Tone}}">{{.State}}</span>
+{{end}}
+
+{{define "node-time"}}
+<time data-field="seen" {{if ne .Seen "—"}}datetime="{{.Seen}}"{{end}}>{{.Seen}}</time>
+{{end}}
+
+{{define "login"}}
+{{template "head" .}}
+<body class="login-screen">
+  <main class="login-panel">
+    <div class="brand login-brand">{{template "logo"}}</div>
+    <h1>登录</h1>
+    <form action="/login" method="post" class="stack">
+      {{if .Message}}<p class="feedback" role="alert">{{.Message}}</p>{{end}}
+      <label class="field">
+        <span>管理员密码</span>
+        <input name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <button class="button primary" type="submit">登录</button>
+    </form>
+  </main>
+</body>
+</html>
+{{end}}
+
+{{define "dashboard"}}
+{{template "head" .}}
+<body class="shell">
+  {{template "shell" .}}
+  <main id="content" class="content">
+    <header class="page-header">
+      <h1>连接监控</h1>
+      <a class="button secondary" href="/admin">管理 Agent</a>
+    </header>
+
+    <section class="node-section" aria-labelledby="nodes-title">
+      <div class="section-title">
+        <h2 id="nodes-title">节点状态</h2>
+        {{if .Nodes}}<span class="muted" data-poll-state>每 15 秒刷新</span>{{end}}
+      </div>
+      {{if .Nodes}}
+      <div class="node-grid" data-poll-nodes>
+        {{range .Nodes}}
+        <article class="node-card" data-node="{{.ID}}">
+          <div class="node-top">
+            <h3>{{.Name}}</h3>
+            {{template "node-badge" .}}
+          </div>
+          <dl class="node-stats">
+            <div><dt>活跃连接</dt><dd class="figure" data-field="active">{{.Active}}</dd></div>
+            <div><dt>最近心跳</dt><dd>{{template "node-time" .}}</dd></div>
+          </dl>
+          <p class="dropped" data-dropped-row {{if not .Dropped}}hidden{{end}}>丢弃记录 <strong data-field="dropped">{{.Dropped}}</strong></p>
+        </article>
+        {{end}}
+      </div>
+      <p class="empty panel" data-node-empty hidden>还没有节点。<a href="/admin">添加 Agent</a></p>
+      {{else}}
+      <p class="empty panel">还没有节点。<a href="/admin">添加 Agent</a></p>
+      {{end}}
+    </section>
+
+    <section class="panel records" aria-labelledby="records-title">
+      <div class="section-title panel-heading">
+        <h2 id="records-title">{{if eq .View "connections"}}连接明细{{else}}近期来源 IP{{end}}</h2>
+        <div class="segments" aria-label="查看方式">
+          <a href="/?view=sources&amp;range={{.Range}}&amp;node={{.Filter.Node}}" {{if eq .View "sources"}}aria-current="page"{{end}}>来源汇总</a>
+          <a href="{{details .Filter.Node .Filter.IP .Range .Filter.Target}}" {{if eq .View "connections"}}aria-current="page"{{end}}>连接明细</a>
+        </div>
+      </div>
+
+      <form class="filters" action="/" method="get">
+        <input type="hidden" name="view" value="{{.View}}">
+        <label class="field">
+          <span>节点</span>
+          <select name="node">
+            <option value="">所有节点</option>
+            {{range .Nodes}}
+            <option value="{{.ID}}" {{if eq .ID $.Filter.Node}}selected{{end}}>{{.Name}}</option>
+            {{end}}
+          </select>
+        </label>
+        <label class="field">
+          <span>时间范围</span>
+          <select name="range">
+            <option value="24h" {{if eq .Range "24h"}}selected{{end}}>最近 24 小时</option>
+            <option value="7d" {{if eq .Range "7d"}}selected{{end}}>最近 7 天</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>来源 IP</span>
+          <input type="search" name="ip" value="{{.Filter.IP}}" placeholder="如 192.0.2.10" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>目标地址</span>
+          <input type="search" name="target" value="{{.Filter.Target}}" placeholder="域名或 IP" autocomplete="off" spellcheck="false">
+        </label>
+        <button class="button primary" type="submit">查询</button>
+        {{if or .Filter.Node .Filter.IP .Filter.Target (eq .Range "7d")}}
+        <a class="reset" href="/?view={{.View}}">重置</a>
+        {{end}}
+      </form>
+
+      {{if eq .View "connections"}}
+      {{if .Connections}}
+      <div class="table-scroll" tabindex="0" aria-label="连接明细表">
+        <table>
+          <thead><tr><th scope="col">连接时间</th><th scope="col">节点</th><th scope="col">来源 IP</th><th scope="col">目标地址</th><th scope="col">入站</th></tr></thead>
+          <tbody>
+            {{range .Connections}}
+            <tr>
+              <td class="time-cell"><time datetime="{{date .StartedAt}}">{{date .StartedAt}}</time></td>
+              <td>{{.Node}}</td>
+              <td class="network">{{.SourceIP}}</td>
+              <td class="target-cell">
+                {{if .Destination}}<span class="network target-value">{{.Destination}}</span>{{end}}
+                {{if .Domain}}{{if ne .Domain .Destination}}<span class="network target-value {{if .Destination}}muted{{end}}">{{.Domain}}</span>{{end}}{{end}}
+                {{if not (or .Destination .Domain)}}—{{end}}
+              </td>
+              <td class="network">{{if .Inbound}}{{.Inbound}}{{else}}—{{end}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}<p class="empty">这个时间范围内没有符合条件的连接。</p>{{end}}
+      {{else}}
+      {{if .Sources}}
+      <div class="table-scroll" tabindex="0" aria-label="来源 IP 汇总表">
+        <table>
+          <thead><tr><th scope="col">来源 IP</th><th scope="col">节点</th><th scope="col">最近连接</th><th scope="col" class="number-cell">连接数</th></tr></thead>
+          <tbody>
+            {{range .Sources}}
+            <tr>
+              <td class="network"><a href="{{details .NodeID .IP $.Range $.Filter.Target}}">{{.IP}}</a></td>
+              <td>{{.Node}}</td>
+              <td class="time-cell"><time datetime="{{date .Last}}">{{date .Last}}</time></td>
+              <td class="number-cell">{{.Count}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}<p class="empty">这个时间范围内没有符合条件的来源 IP。</p>{{end}}
+      {{end}}
+      {{if or .Previous .Next}}
+      <nav class="pagination" aria-label="连接记录分页">
+        {{if .Previous}}<a class="button secondary compact" href="{{.Previous}}" rel="prev">上一页</a>{{end}}
+        <span class="muted">第 {{.Filter.Page}} 页</span>
+        {{if .Next}}<a class="button secondary compact" href="{{.Next}}" rel="next">下一页</a>{{end}}
+      </nav>
+      {{end}}
+    </section>
+  </main>
+</body>
+</html>
+{{end}}
+
+{{define "manage"}}
+{{template "head" .}}
+<body class="shell">
+  {{template "shell" .}}
+  <main id="content" class="content">
+    <header class="page-header">
+      <h1>Agent 管理</h1>
+    </header>
+
+    <div class="management-top">
+      <section class="panel enroll" aria-labelledby="add-title">
+        <h2 id="add-title">添加节点</h2>
+        <form action="/admin/nodes" method="post" class="enroll-form">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label class="field">
+            <span>节点名称</span>
+            <input name="name" placeholder="如 edge-01" required maxlength="64" autocomplete="off">
+          </label>
+          <button class="button primary" type="submit">生成安装命令</button>
+        </form>
+        {{if .Message}}<p class="feedback" role="alert">{{.Message}}</p>{{end}}
+      </section>
+      {{if .Command}}
+      <section class="panel command-panel" aria-labelledby="command-title">
+        <div class="section-title">
+          <h2 id="command-title">节点执行命令</h2>
+          <button class="button secondary compact" type="button" data-copy="node-command">复制命令</button>
+        </div>
+        <p class="muted">{{.Notice}}</p>
+        <pre class="command" tabindex="0"><code id="node-command">{{.Command}}</code></pre>
+        <p class="copy-feedback" data-copy-feedback role="status"></p>
+      </section>
+      {{end}}
+    </div>
+
+    <section class="panel agent-list" aria-labelledby="agent-title">
+      <div class="section-title panel-heading">
+        <h2 id="agent-title">已登记节点</h2>
+        {{if .Nodes}}<span class="muted" data-poll-state>每 15 秒刷新</span>{{end}}
+      </div>
+      {{if .Nodes}}
+      <div class="table-scroll" tabindex="0" aria-label="已登记节点表" data-poll-nodes>
+        <table>
+          <thead><tr><th scope="col">节点名称</th><th scope="col">状态</th><th scope="col">活跃连接</th><th scope="col">最近心跳</th><th scope="col">操作</th></tr></thead>
+          <tbody>
+            {{range .Nodes}}
+            <tr data-node="{{.ID}}">
+              <td class="node-name">{{.Name}}</td>
+              <td>{{template "node-badge" .}}</td>
+              <td data-field="active">{{.Active}}</td>
+              <td class="time-cell">{{template "node-time" .}}</td>
+              <td>
+                <div class="actions">
+                  <form method="post" action="/admin/nodes/{{.ID}}/renew" data-action="renew" {{if not .CanRenew}}hidden{{end}}>
+                    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <button class="button secondary compact" type="submit">重发安装命令</button>
+                  </form>
+                  <form method="post" action="/admin/nodes/{{.ID}}/uninstall" data-action="uninstall" {{if not .Enrolled}}hidden{{end}}>
+                    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <button class="button secondary compact" type="submit">生成卸载命令</button>
+                  </form>
+                  <details class="more-actions">
+                    <summary class="button quiet compact">更多</summary>
+                    <div class="action-menu">
+                      <form method="post" action="/admin/nodes/{{.ID}}/delete" data-confirm="确定强制移除此节点？此操作会立即撤销凭据并删除该节点的所有连接记录。">
+                        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                        <button class="button danger compact" type="submit">强制移除</button>
+                      </form>
+                    </div>
+                  </details>
+                </div>
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      <p class="empty" data-node-empty hidden>还没有节点。添加节点后即可生成安装命令。</p>
+      {{else}}
+      <p class="empty">还没有节点。添加节点后即可生成安装命令。</p>
+      {{end}}
+    </section>
+  </main>
+</body>
+</html>
+{{end}}
