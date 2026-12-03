@@ -45,8 +45,9 @@ type Connection struct {
 }
 
 type Uninstall struct {
-	NodeID string `json:"node_id"`
-	Ticket string `json:"ticket"`
+	NodeID     string `json:"node_id"`
+	Ticket     string `json:"ticket"`
+	VerifyOnly bool   `json:"verify_only,omitempty"`
 }
 
 type AgentConfig struct {

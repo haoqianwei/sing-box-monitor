@@ -104,8 +104,12 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 		t.Fatal("could not find the generated uninstall command")
 	}
 	request := wire.Uninstall{NodeID: nodeID, Ticket: removal[1]}
+	checkRemoval := request
+	checkRemoval.VerifyOnly = true
+	post("/api/v1/uninstall", "", checkRemoval, http.StatusConflict)
 	post("/api/v1/uninstall", "", request, http.StatusNoContent)
 	post("/api/v1/uninstall", "", request, http.StatusNoContent)
+	post("/api/v1/uninstall", "", checkRemoval, http.StatusNoContent)
 	post("/api/v1/report", enrollment.AgentToken, report, http.StatusUnauthorized)
 
 	res, err = browser.Get(ts.URL + "/?target=target.example")

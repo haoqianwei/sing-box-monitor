@@ -591,6 +591,16 @@ func (h *server) uninstallDone(w http.ResponseWriter, r *http.Request) {
 		writeAPIResult(w, errRejected)
 		return
 	}
+	if request.VerifyOnly {
+		var present bool
+		err := h.store.db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ?)", request.NodeID).Scan(&present)
+		if err == nil && present {
+			http.Error(w, "node still registered", http.StatusConflict)
+			return
+		}
+		writeAPIResult(w, err)
+		return
+	}
 	writeAPIResult(w, h.store.remove(r.Context(), request.NodeID))
 }
 

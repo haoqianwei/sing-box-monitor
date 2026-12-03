@@ -32,7 +32,7 @@ CORE_UNIT = Path("/run/systemd/system") / CORE
 AGENT_UNIT = Path("/etc/systemd/system") / AGENT
 AGENT_STATE = Path("/etc/sing-box-monitor")
 AGENT_FILES = Path("/usr/local/lib/sing-box-monitor")
-LOCK = Path("/run/lock/sing-box-monitor.lock")
+LOCK_DIR = Path("/run/sing-box-monitor")
 MARKER = b"sing-box-monitor CI target\n"
 
 
@@ -130,6 +130,7 @@ class Hub:
         if not page.command or f" {action} " not in page.command:
             raise RuntimeError(f"Hub did not show the {action} command")
         run(["bash", "-c", page.command], timeout=180)
+        return page.command
 
     def nodes(self):
         return json.loads(self.read("/admin/status"))
@@ -139,7 +140,7 @@ def check_disposable_host():
     for unit in (CORE, AGENT):
         if systemctl("show", "--property=LoadState", "--value", unit) != "not-found":
             raise RuntimeError(f"{unit} already exists; use a disposable Linux runner")
-    for path in (CORE_UNIT, AGENT_UNIT, AGENT_STATE, AGENT_FILES, LOCK):
+    for path in (CORE_UNIT, AGENT_UNIT, AGENT_STATE, AGENT_FILES, LOCK_DIR):
         sudo("test", "!", "-e", path)
 
 
@@ -150,9 +151,11 @@ def extract_core(path):
     if hashlib.sha256(payload).hexdigest() != ARCHIVE_SHA256:
         raise RuntimeError("official sing-box archive checksum mismatch")
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
-        with archive.extractfile(f"{ARCHIVE}/sing-box") as member:
-            path.write_bytes(member.read())
-    path.chmod(0o755)
+        for name, mode in (("sing-box", 0o755), ("libcronet.so", 0o644)):
+            target = path.parent / name
+            with archive.extractfile(f"{ARCHIVE}/{name}") as member:
+                target.write_bytes(member.read())
+            target.chmod(mode)
 
 
 def start_core(work, socks_port):
@@ -241,13 +244,14 @@ def verify(work, binary):
             ) == [("127.0.0.1", destination)],
         )
         details = hub.read("/?view=connections&" + urllib.parse.urlencode({"target": destination}))
-        if destination not in details:
+        if f'<span class="network target-value">{destination}</span>' not in details:
             raise RuntimeError("Hub connection page is missing the recorded destination")
 
         print("Uninstalling and checking Hub and original SOCKS service", flush=True)
-        hub.execute(
+        uninstall_command = hub.execute(
             f"/admin/nodes/{node_id}/uninstall", "uninstall", {"csrf": hub.manage().csrf}
         )
+        run(["bash", "-c", uninstall_command], timeout=180)
         if hub.nodes() or rows("SELECT id FROM nodes") or rows("SELECT destination FROM connections"):
             raise RuntimeError("node or connection records remained after uninstallation")
         if config.read_bytes() != original or (config.parent / "99-sing-box-monitor.json").exists():
@@ -282,8 +286,8 @@ def main():
         finally:
             subprocess.run(["sudo", "-n", "systemctl", "disable", "--now", AGENT], capture_output=True)
             subprocess.run(["sudo", "-n", "systemctl", "stop", CORE], capture_output=True)
-            sudo("rm", "-f", CORE_UNIT, AGENT_UNIT, LOCK)
-            sudo("rm", "-rf", AGENT_STATE, AGENT_FILES)
+            sudo("rm", "-f", CORE_UNIT, AGENT_UNIT)
+            sudo("rm", "-rf", AGENT_STATE, AGENT_FILES, LOCK_DIR)
             # The root-run core can leave state in our disposable directory.
             sudo("chown", "-R", f"{os.getuid()}:{os.getgid()}", work)
             systemctl("daemon-reload")

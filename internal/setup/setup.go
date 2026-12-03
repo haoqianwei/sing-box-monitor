@@ -27,6 +27,7 @@ const (
 	binaryFile = binaryDir + "/sing-box-monitor"
 	agentUnit  = "sing-box-monitor.service"
 	unitFile   = "/etc/systemd/system/" + agentUnit
+	lockDir    = "/run/sing-box-monitor"
 )
 
 const agentService = `[Unit]
@@ -70,7 +71,10 @@ func Run(ctx context.Context, action, rawHub, nodeID, ticket string) error {
 	if len(nodeID) != 24 || ticket == "" {
 		return errors.New("use the full command from the Hub")
 	}
-	lock, err := os.OpenFile("/run/lock/sing-box-monitor.lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err := os.MkdirAll(lockDir, 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(lockDir, "install.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
@@ -87,7 +91,12 @@ func Run(ctx context.Context, action, rawHub, nodeID, ticket string) error {
 	}
 	if action == "uninstall" {
 		if s == nil {
-			return errors.New("no local identity found; use force removal in the Hub for a missing Agent")
+			request := wire.Uninstall{NodeID: nodeID, Ticket: ticket, VerifyOnly: true}
+			if _, err := wire.PostJSON(ctx, client(), hub+"/api/v1/uninstall", "", request); err != nil {
+				return fmt.Errorf("no matching local Agent; use force removal if its machine is unavailable: %w", err)
+			}
+			fmt.Println("Agent was already removed.")
+			return nil
 		}
 		return uninstall(ctx, s, ticket)
 	}
@@ -354,6 +363,11 @@ func removeService(ctx context.Context) error {
 }
 
 func uninstall(ctx context.Context, s *state, ticket string) error {
+	request := wire.Uninstall{NodeID: s.NodeID, Ticket: ticket, VerifyOnly: true}
+	code, err := wire.PostJSON(ctx, client(), s.HubURL+"/api/v1/uninstall", "", request)
+	if err != nil && code != http.StatusConflict {
+		return fmt.Errorf("verify removal with Hub: %w", err)
+	}
 	s.Uninstalling = true
 	if err := s.save(); err != nil {
 		return err
@@ -364,7 +378,7 @@ func uninstall(ctx context.Context, s *state, ticket string) error {
 	if err := s.disableAPI(ctx, false); err != nil {
 		return err
 	}
-	request := wire.Uninstall{NodeID: s.NodeID, Ticket: ticket}
+	request.VerifyOnly = false
 	if _, err := wire.PostJSON(ctx, client(), s.HubURL+"/api/v1/uninstall", "", request); err != nil {
 		return fmt.Errorf("confirm removal with Hub (run the same command again): %w", err)
 	}
