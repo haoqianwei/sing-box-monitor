@@ -54,16 +54,28 @@ func TestFormatIPInfo(t *testing.T) {
 		wantISP string
 	}{
 		{
-			name:    "chinese municipality dedup",
+			name:    "chinese municipality dedup and telecom normalization",
 			info:    ipInfo{Country: "中国", Region: "北京市", City: "北京", ISP: "China Telecom", ASN: 4134},
 			wantLoc: "中国 北京市",
-			wantISP: "China Telecom · AS4134",
+			wantISP: "中国电信 · AS4134",
+		},
+		{
+			name:    "cached beijing telecom CNIX normalized at render time",
+			info:    ipInfo{Country: "中国", Region: "北京市", City: "北京", ISP: "China Networks Inter-Exchange", ASN: 4847},
+			wantLoc: "中国 北京市",
+			wantISP: "中国电信 · AS4847",
 		},
 		{
 			name:    "chinese province and city kept distinct",
 			info:    ipInfo{Country: "中国", Region: "吉林省", City: "吉林市", ISP: "China Unicom", ASN: 4837},
 			wantLoc: "中国 吉林省 吉林市",
-			wantISP: "China Unicom · AS4837",
+			wantISP: "中国联通 · AS4837",
+		},
+		{
+			name:    "china mobile normalization",
+			info:    ipInfo{Country: "中国", Region: "北京市", City: "北京", ISP: "China Mobile Communications Corporation", ASN: 56048},
+			wantLoc: "中国 北京市",
+			wantISP: "中国移动 · AS56048",
 		},
 		{
 			name:    "city state dedup",
@@ -99,12 +111,18 @@ func TestIPResolverFallbackAndCache(t *testing.T) {
 	}
 	t.Cleanup(func() { s.db.Close() })
 
-	var primaryHits, fallbackHits atomic.Int32
+	var primaryHits, fallbackHits, cnHits atomic.Int32
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		primaryHits.Add(1)
 		switch r.URL.Path {
 		case "/8.8.8.8":
 			_, _ = w.Write([]byte(`{"success":true,"country":"美国","region":"加利福尼亚州","city":"山景城","connection":{"asn":15169,"isp":"Google LLC"}}`))
+		case "/219.142.152.223":
+			_, _ = w.Write([]byte(`{"success":true,"country":"中国","region":"北京市","city":"北京","connection":{"asn":4847,"org":"BeiJing Telecom Broad Band Consumer","isp":"China Networks Inter-Exchange","domain":"bjtelecom.net"}}`))
+		case "/183.131.7.1":
+			_, _ = w.Write([]byte(`{"success":true,"country":"中国","region":"浙江省","city":"杭州","connection":{"asn":58461,"org":"CHINANET-ZJ Zhongxin node network","isp":"No.288,Fu-chun Road","domain":"hz.zj.cn"}}`))
+		case "/114.240.0.1":
+			_, _ = w.Write([]byte(`{"success":true,"country":"中国","region":"北京市","city":"北京","connection":{"asn":64512,"org":"Local Regional ISP","isp":"Local Regional ISP"}}`))
 		case "/1.1.1.1":
 			_, _ = w.Write([]byte(`{"success":false}`))
 		default:
@@ -123,9 +141,20 @@ func TestIPResolverFallbackAndCache(t *testing.T) {
 	}))
 	t.Cleanup(fallback.Close)
 
+	cnServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cnHits.Add(1)
+		if r.URL.Query().Get("ip") == "114.240.0.1" {
+			_, _ = w.Write([]byte(`{"ret":200,"data":{"country":"中国","prov":"北京","city":"北京","isp":"方正宽带"}}`))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	t.Cleanup(cnServer.Close)
+
 	resolver := newIPResolver(s)
 	resolver.minInterval = 0
-	resolver.providers = []ipProvider{ipWhoisProvider(primary.URL), ipSBProvider(fallback.URL)}
+	resolver.providers = []ipProvider{ipWhoisProvider(primary.URL), ipSBProvider(fallback.URL), ip9Provider(cnServer.URL)}
+	resolver.cnISP = ip9Provider(cnServer.URL)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := resolver.start(ctx)
@@ -134,21 +163,21 @@ func TestIPResolverFallbackAndCache(t *testing.T) {
 		<-done
 	})
 
-	resolver.enqueue("8.8.8.8", "1.1.1.1", "127.0.0.1", "2001:db8::1")
+	resolver.enqueue("8.8.8.8", "1.1.1.1", "219.142.152.223", "183.131.7.1", "114.240.0.1", "127.0.0.1", "2001:db8::1")
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		cached, err := s.getIPInfos(t.Context(), []string{"8.8.8.8", "1.1.1.1"})
+		cached, err := s.getIPInfos(t.Context(), []string{"8.8.8.8", "1.1.1.1", "219.142.152.223", "183.131.7.1", "114.240.0.1"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(cached) == 2 {
+		if len(cached) == 5 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	views, err := resolver.views(t.Context(), []string{"8.8.8.8", "1.1.1.1", "127.0.0.1"})
+	views, err := resolver.views(t.Context(), []string{"8.8.8.8", "1.1.1.1", "219.142.152.223", "183.131.7.1", "114.240.0.1", "127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,14 +187,26 @@ func TestIPResolverFallbackAndCache(t *testing.T) {
 	if views["1.1.1.1"] != (ipInfoView{Location: "Australia Queensland Brisbane", ISP: "Cloudflare · AS13335"}) {
 		t.Fatalf("unexpected 1.1.1.1 view: %+v", views["1.1.1.1"])
 	}
+	if views["219.142.152.223"] != (ipInfoView{Location: "中国 北京市", ISP: "中国电信 · AS4847"}) {
+		t.Fatalf("unexpected 219.142.152.223 view: %+v", views["219.142.152.223"])
+	}
+	if views["183.131.7.1"] != (ipInfoView{Location: "中国 浙江省 杭州", ISP: "中国电信 · AS58461"}) {
+		t.Fatalf("unexpected 183.131.7.1 view: %+v", views["183.131.7.1"])
+	}
+	if views["114.240.0.1"] != (ipInfoView{Location: "中国 北京市", ISP: "方正宽带 · AS64512"}) {
+		t.Fatalf("unexpected 114.240.0.1 view: %+v", views["114.240.0.1"])
+	}
 	if views["127.0.0.1"] != (ipInfoView{Location: "本机回环"}) {
 		t.Fatalf("unexpected 127.0.0.1 view: %+v", views["127.0.0.1"])
 	}
+	if cnHits.Load() != 1 {
+		t.Fatalf("expected cnISP enrichment only for unmatched CN IP, got %d hits", cnHits.Load())
+	}
 
-	hitsBefore := primaryHits.Load() + fallbackHits.Load()
-	resolver.enqueue("8.8.8.8", "1.1.1.1")
+	hitsBefore := primaryHits.Load() + fallbackHits.Load() + cnHits.Load()
+	resolver.enqueue("8.8.8.8", "1.1.1.1", "219.142.152.223")
 	time.Sleep(50 * time.Millisecond)
-	if primaryHits.Load()+fallbackHits.Load() != hitsBefore {
+	if primaryHits.Load()+fallbackHits.Load()+cnHits.Load() != hitsBefore {
 		t.Fatalf("cached IPs should not trigger new upstream lookups")
 	}
 }
@@ -189,6 +230,7 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 
 	h.ipLookup.minInterval = 0
 	h.ipLookup.providers = []ipProvider{ipWhoisProvider(provider.URL)}
+	h.ipLookup.cnISP = nil
 	ctx, cancel := context.WithCancel(t.Context())
 	done := h.ipLookup.start(ctx)
 	t.Cleanup(func() {

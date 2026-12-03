@@ -25,6 +25,132 @@ const (
 	ipResponseLimit   = 32 << 10
 )
 
+var knownChineseASN = map[int]string{
+	// 中国电信
+	4134:   "中国电信",
+	4809:   "中国电信",
+	4811:   "中国电信",
+	4812:   "中国电信",
+	4813:   "中国电信",
+	4816:   "中国电信",
+	4847:   "中国电信",
+	23724:  "中国电信",
+	58461:  "中国电信",
+	58466:  "中国电信",
+	134764: "中国电信",
+	134770: "中国电信",
+	134774: "中国电信",
+	// 中国联通
+	4808:  "中国联通",
+	4837:  "中国联通",
+	9929:  "中国联通",
+	10099: "中国联通",
+	17621: "中国联通",
+	17622: "中国联通",
+	17623: "中国联通",
+	17816: "中国联通",
+	// 中国移动
+	9394:  "中国移动",
+	9808:  "中国移动",
+	24138: "中国移动",
+	24400: "中国移动",
+	24444: "中国移动",
+	24445: "中国移动",
+	24547: "中国移动",
+	38019: "中国移动",
+	56040: "中国移动",
+	56041: "中国移动",
+	56042: "中国移动",
+	56044: "中国移动",
+	56046: "中国移动",
+	56047: "中国移动",
+	56048: "中国移动",
+	58453: "中国移动",
+	// 中国广电 / 教育网 / 科技网
+	7641:  "中国广电",
+	4538:  "中国教育网",
+	23910: "中国教育网",
+	23911: "中国教育网",
+	7497:  "中国科技网",
+	// 主流云厂商
+	37963:  "阿里云",
+	45102:  "阿里云",
+	45090:  "腾讯云",
+	132203: "腾讯云",
+	136907: "华为云",
+}
+
+type ispKeywordRule struct {
+	name     string
+	keywords []string
+}
+
+var chineseISPRules = []ispKeywordRule{
+	{
+		name: "中国电信",
+		keywords: []string{
+			"中国电信", "china telecom", "chinatelecom", "china telecommunications",
+			"chinanet", "china networks inter-exchange", "bjtelecom", "ctnet", "189.cn",
+		},
+	},
+	{
+		name: "中国联通",
+		keywords: []string{
+			"中国联通", "china unicom", "chinaunicom", "china169",
+			"cncgroup", "china netcom", "10010.com",
+		},
+	},
+	{
+		name: "中国移动",
+		keywords: []string{
+			"中国移动", "china mobile", "chinamobile", "cmnet",
+			"china tietong", "china railcom", "10086.cn",
+		},
+	},
+	{
+		name: "中国广电",
+		keywords: []string{
+			"中国广电", "china broadcasting network", "china broadnet", "cbnet.com.cn",
+		},
+	},
+	{
+		name: "中国教育网",
+		keywords: []string{
+			"中国教育网", "教育网", "cernet", "china education and research network",
+		},
+	},
+	{
+		name: "中国科技网",
+		keywords: []string{
+			"中国科技网", "cstnet", "china science and technology network",
+		},
+	},
+	{
+		name: "长城宽带",
+		keywords: []string{
+			"长城宽带", "鹏博士", "great wall broadband", "dr.peng", "gwbn",
+		},
+	},
+	{
+		name: "阿里云",
+		keywords: []string{
+			"阿里云", "aliyun", "alibaba cloud", "alibaba us technology", "alibaba (china)",
+		},
+	},
+	{
+		name: "腾讯云",
+		keywords: []string{
+			"腾讯云", "tencent cloud", "shenzhen tencent computer", "tencent.com",
+		},
+	},
+	{
+		name: "华为云",
+		keywords: []string{
+			"华为云", "huawei cloud",
+		},
+	},
+}
+
 var (
 	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
 	reservedPrefixes = []netip.Prefix{
@@ -53,6 +179,7 @@ type ipResolver struct {
 	store       *store
 	client      *http.Client
 	providers   []ipProvider
+	cnISP       ipProvider
 	queue       chan string
 	minInterval time.Duration
 	now         func() time.Time
@@ -65,10 +192,12 @@ type ipResolver struct {
 }
 
 func newIPResolver(s *store) *ipResolver {
+	ip9 := ip9Provider("https://ip9.com.cn/get")
 	return &ipResolver{
 		store:       s,
 		client:      &http.Client{Timeout: 5 * time.Second},
-		providers:   []ipProvider{ipWhoisProvider("https://ipwho.is"), ipSBProvider("https://api.ip.sb/geoip")},
+		providers:   []ipProvider{ipWhoisProvider("https://ipwho.is"), ipSBProvider("https://api.ip.sb/geoip"), ip9},
+		cnISP:       ip9,
 		queue:       make(chan string, ipQueueSize),
 		minInterval: ipLookupInterval,
 		now:         time.Now,
@@ -166,7 +295,7 @@ func (r *ipResolver) process(ctx context.Context, ip string) bool {
 	}()
 	cached, err := r.store.getIPInfos(ctx, []string{ip})
 	if err == nil {
-		if existing, ok := cached[ip]; ok && !existing.empty() {
+		if existing, ok := cached[ip]; ok && !existing.empty() && !looksLikeStreetAddress(existing.ISP) {
 			expiresAt := time.UnixMilli(existing.UpdatedAt).Add(ipInfoTTL)
 			if r.now().Before(expiresAt) {
 				r.recordFresh(ip, expiresAt)
@@ -189,6 +318,7 @@ func (r *ipResolver) process(ctx context.Context, ip string) bool {
 			lastErr = errors.New("empty ip info response")
 			continue
 		}
+		info = r.refineChineseISP(ctx, ip, info)
 		now := r.now()
 		info.UpdatedAt = now.UnixMilli()
 		if err := r.store.saveIPInfo(ctx, ip, info); err != nil && ctx.Err() == nil {
@@ -250,7 +380,9 @@ func (r *ipResolver) applySources(rows []sourceRow) {
 		}
 		rows[i].Location, rows[i].ISP = formatIPInfo(rows[i].Info)
 		hasInfo := rows[i].Location != "" || rows[i].ISP != ""
-		stale := rows[i].Info.UpdatedAt == 0 || nowMs-rows[i].Info.UpdatedAt >= ipInfoTTL.Milliseconds()
+		stale := rows[i].Info.UpdatedAt == 0 ||
+			nowMs-rows[i].Info.UpdatedAt >= ipInfoTTL.Milliseconds() ||
+			looksLikeStreetAddress(rows[i].Info.ISP)
 		if !hasInfo || stale {
 			toFetch = append(toFetch, rows[i].IP)
 		}
@@ -352,6 +484,9 @@ func formatIPInfo(info ipInfo) (location, isp string) {
 	location = strings.Join(parts, " ")
 
 	name := cleanText(info.ISP)
+	if canonical, ok := normalizeISP(info.ASN, name); ok {
+		name = canonical
+	}
 	if info.ASN > 0 {
 		asn := fmt.Sprintf("AS%d", info.ASN)
 		switch {
@@ -366,6 +501,98 @@ func formatIPInfo(info ipInfo) (location, isp string) {
 		isp = name
 	}
 	return location, isp
+}
+
+func (r *ipResolver) refineChineseISP(ctx context.Context, ip string, info ipInfo) ipInfo {
+	if !isChinaMainland(info.Country) {
+		return info
+	}
+	if canonical, ok := normalizeISP(info.ASN, info.ISP); ok {
+		info.ISP = canonical
+		return info
+	}
+	if r.cnISP == nil || ctx.Err() != nil {
+		return info
+	}
+	cn, err := r.cnISP(ctx, r.client, ip)
+	if err != nil {
+		return info
+	}
+	cnISP := cleanCNISP(cn.ISP)
+	if cnISP != "" {
+		info.ISP = cnISP
+	}
+	return info
+}
+
+func isChinaMainland(country string) bool {
+	c := strings.TrimSpace(country)
+	return c == "中国" || strings.EqualFold(c, "China")
+}
+
+func normalizeISP(asn int, hints ...string) (string, bool) {
+	if name, ok := knownChineseASN[asn]; ok {
+		return name, true
+	}
+	for _, hint := range hints {
+		if name, ok := matchChineseISP(hint); ok {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func matchChineseISP(s string) (string, bool) {
+	lower := strings.ToLower(cleanText(s))
+	if lower == "" {
+		return "", false
+	}
+	for _, rule := range chineseISPRules {
+		for _, kw := range rule.keywords {
+			if strings.Contains(lower, kw) {
+				return rule.name, true
+			}
+		}
+	}
+	return "", false
+}
+
+func pickISPName(asn int, primary, fallback string, hints ...string) string {
+	all := make([]string, 0, 2+len(hints))
+	all = append(all, primary, fallback)
+	all = append(all, hints...)
+	if canonical, ok := normalizeISP(asn, all...); ok {
+		return canonical
+	}
+	p := cleanText(primary)
+	f := cleanText(fallback)
+	if p == "" || (looksLikeStreetAddress(p) && f != "") {
+		return f
+	}
+	return p
+}
+
+func looksLikeStreetAddress(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
+		return false
+	}
+	if strings.HasPrefix(lower, "no.") || strings.HasPrefix(lower, "no ") {
+		return true
+	}
+	return strings.Contains(lower, " street") || strings.Contains(lower, " road")
+}
+
+func cleanCNISP(s string) string {
+	s = cleanText(s)
+	if s == "" {
+		return ""
+	}
+	if canonical, ok := matchChineseISP(s); ok {
+		return canonical
+	}
+	s = strings.TrimSuffix(s, "/DNS")
+	return strings.TrimSpace(s)
 }
 
 func samePlace(a, b string) bool {
@@ -441,9 +668,10 @@ func ipWhoisProvider(baseURL string) ipProvider {
 			Region     string `json:"region"`
 			City       string `json:"city"`
 			Connection struct {
-				ASN flexASN `json:"asn"`
-				Org string  `json:"org"`
-				ISP string  `json:"isp"`
+				ASN    flexASN `json:"asn"`
+				Org    string  `json:"org"`
+				ISP    string  `json:"isp"`
+				Domain string  `json:"domain"`
 			} `json:"connection"`
 		}
 		if err := fetchJSON(ctx, client, base+"/"+ip+"?lang=zh-CN", &payload); err != nil {
@@ -452,16 +680,14 @@ func ipWhoisProvider(baseURL string) ipProvider {
 		if !payload.Success {
 			return ipInfo{}, errors.New("ipwho.is lookup unsuccessful")
 		}
-		isp := strings.TrimSpace(payload.Connection.ISP)
-		if isp == "" {
-			isp = strings.TrimSpace(payload.Connection.Org)
-		}
+		asn := int(payload.Connection.ASN)
+		isp := pickISPName(asn, payload.Connection.ISP, payload.Connection.Org, payload.Connection.Domain)
 		return ipInfo{
 			Country: payload.Country,
 			Region:  payload.Region,
 			City:    payload.City,
 			ISP:     isp,
-			ASN:     int(payload.Connection.ASN),
+			ASN:     asn,
 		}, nil
 	}
 }
@@ -481,19 +707,45 @@ func ipSBProvider(baseURL string) ipProvider {
 		if err := fetchJSON(ctx, client, base+"/"+ip, &payload); err != nil {
 			return ipInfo{}, err
 		}
-		isp := strings.TrimSpace(payload.ISP)
-		if isp == "" {
-			isp = strings.TrimSpace(payload.ASNOrganization)
+		asn := int(payload.ASN)
+		fallback := strings.TrimSpace(payload.ASNOrganization)
+		if fallback == "" {
+			fallback = strings.TrimSpace(payload.Organization)
 		}
-		if isp == "" {
-			isp = strings.TrimSpace(payload.Organization)
-		}
+		isp := pickISPName(asn, payload.ISP, fallback, payload.Organization)
 		return ipInfo{
 			Country: payload.Country,
 			Region:  payload.Region,
 			City:    payload.City,
 			ISP:     isp,
-			ASN:     int(payload.ASN),
+			ASN:     asn,
+		}, nil
+	}
+}
+
+func ip9Provider(baseURL string) ipProvider {
+	base := strings.TrimRight(baseURL, "/")
+	return func(ctx context.Context, client *http.Client, ip string) (ipInfo, error) {
+		var payload struct {
+			Ret  int `json:"ret"`
+			Data struct {
+				Country string `json:"country"`
+				Prov    string `json:"prov"`
+				City    string `json:"city"`
+				ISP     string `json:"isp"`
+			} `json:"data"`
+		}
+		if err := fetchJSON(ctx, client, base+"?ip="+ip, &payload); err != nil {
+			return ipInfo{}, err
+		}
+		if payload.Ret != 200 {
+			return ipInfo{}, fmt.Errorf("ip9 ret %d", payload.Ret)
+		}
+		return ipInfo{
+			Country: payload.Data.Country,
+			Region:  payload.Data.Prov,
+			City:    payload.Data.City,
+			ISP:     cleanCNISP(payload.Data.ISP),
 		}, nil
 	}
 }
