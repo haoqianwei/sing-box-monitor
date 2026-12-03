@@ -24,9 +24,9 @@ docker run -d --name sing-box-monitor --restart unless-stopped \
 | 环境变量 | 配置 |
 | --- | --- |
 | `MONITOR_PUBLIC_URL` | 对外 URL。Hub 用它生成安装命令，仅在本地调试时接受回环 HTTP 地址。 |
-| `MONITOR_ADMIN_PASSWORD` | 管理员密码，至少 12 字节。也可使用 `MONITOR_ADMIN_PASSWORD_FILE` 指向容器里可读的密码文件。 |
+| `MONITOR_ADMIN_PASSWORD` | 管理员密码，至少 12 字节。 |
 | `MONITOR_LISTEN` | 容器监听地址，默认 `:8080`。 |
-| `MONITOR_DATA_DIR` | SQLite 数据目录，默认为 `/data`。使用命名卷可跨容器重建保留数据。若绑定宿主机目录，给容器用户 `65532:65532` 授予写权限。 |
+| `MONITOR_DATA_DIR` | SQLite 数据目录，默认为 `/data`。使用命名卷可跨容器重建保留数据。 |
 | `MONITOR_ASSET_DIR` | Agent 发布文件目录，Docker 镜像默认使用 `/opt/agent-assets`，已经包含 Linux amd64 和 arm64 的二进制及校验值。 |
 
 镜像内置健康检查。HTTP 健康检查路径是 `/healthz`。对某个版本重新部署时继续使用原来的数据卷。若 GHCR 镜像包是私有的，拉取端需要有读取权限。
@@ -39,23 +39,6 @@ docker run -d --name sing-box-monitor --restart unless-stopped \
 4. 点「卸载」并把新生成的命令在对应节点执行。Hub 收到回执后立即删除该节点、凭据、状态及全部连接历史。如果节点无法访问，可在 Hub 强制移除并删除数据。
 
 Agent 通过限量内存队列补发短时中断期间采集的记录。队列溢出或 Agent 与 sing-box 同时重启时，未上报的连接可能丢失。服务在线与 gRPC 采集状态独立显示。
-
-## 本地开发
-
-安装与 `go.mod` 匹配的 Go 工具链，再运行测试和静态检查。
-
-```sh
-go test ./...
-go vet ./...
-```
-
-构建包含 Agent 下载包的本地镜像。
-
-```sh
-docker build -t sing-box-monitor:local .
-```
-
-推送 `v*` 版本标签后，GitHub Actions 先执行测试和容器冒烟检查，再构建并发布同标签的 GHCR 镜像。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 ## 许可证
 
