@@ -16,8 +16,10 @@ docker run -d --name sing-box-monitor --restart unless-stopped \
   --env-file .env \
   -p 127.0.0.1:8080:8080 \
   -v sing-box-monitor-data:/data \
-  ghcr.io/haoqianwei/sing-box-monitor:v0.1.0
+  ghcr.io/haoqianwei/sing-box-monitor:latest
 ```
+
+镜像的 `latest` 指向最新稳定版。需要固定版本时，可改用 `v0.1.0` 这样的版本标签。
 
 将 HTTPS 请求转发到容器端口 `8080`。示例将端口绑定到宿主机回环地址，供宿主机上的反向代理访问。首次打开 Hub 时，使用 `.env` 中的密码登录。
 
