@@ -175,11 +175,21 @@
       {{if .Sources}}
       <div class="table-scroll" tabindex="0" aria-label="来源 IP 汇总表">
         <table>
-          <thead><tr><th scope="col">来源 IP</th><th scope="col">节点</th><th scope="col">最近连接</th><th scope="col" class="number-cell">连接数</th></tr></thead>
+          <thead><tr><th scope="col">来源 IP</th><th scope="col">IP 信息</th><th scope="col">节点</th><th scope="col">最近连接</th><th scope="col" class="number-cell">连接数</th></tr></thead>
           <tbody>
             {{range .Sources}}
             <tr>
               <td class="network"><a href="{{details .NodeID .IP $.Range $.Filter.Target}}">{{.IP}}</a></td>
+              <td class="ip-info-cell"{{if .Pending}} data-ip-pending="{{.IP}}"{{end}}>
+                {{if or .Location .ISP}}
+                {{if .Location}}<span class="ip-info-value">{{.Location}}</span>{{end}}
+                {{if .ISP}}<span class="ip-info-value{{if .Location}} muted{{end}}">{{.ISP}}</span>{{end}}
+                {{else if .Pending}}
+                <span class="muted">查询中…</span>
+                {{else}}
+                <span class="muted">—</span>
+                {{end}}
+              </td>
               <td>{{.Node}}</td>
               <td class="time-cell"><time datetime="{{date .Last}}">{{date .Last}}</time></td>
               <td class="number-cell">{{.Count}}</td>

@@ -41,6 +41,7 @@ type Config struct {
 
 type server struct {
 	store                          *store
+	ipLookup                       *ipResolver
 	publicURL, assetDir            string
 	secure                         bool
 	signingKey, salt, passwordHash []byte
@@ -94,6 +95,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	ipDone := h.ipLookup.start(ctx)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -125,6 +127,7 @@ func Run(ctx context.Context, cfg Config) error {
 	cancel()
 	<-stopped
 	<-pruned
+	<-ipDone
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -148,7 +151,7 @@ func newServer(cfg Config) (*server, error) {
 		db.db.Close()
 		return nil, err
 	}
-	h := &server{store: db, publicURL: base, assetDir: cfg.AssetDir, secure: strings.HasPrefix(base, "https:"),
+	h := &server{store: db, ipLookup: newIPResolver(db), publicURL: base, assetDir: cfg.AssetDir, secure: strings.HasPrefix(base, "https:"),
 		signingKey: key, salt: []byte(wire.Token(16))}
 	h.passwordHash = h.hashPassword(cfg.Password)
 	h.tmpl, err = template.New("pages").Funcs(template.FuncMap{
@@ -172,6 +175,7 @@ func (h *server) routes() http.Handler {
 	m.HandleFunc("POST /logout", h.admin(h.logout))
 	m.HandleFunc("GET /admin", h.admin(h.manage))
 	m.HandleFunc("GET /admin/status", h.admin(h.status))
+	m.HandleFunc("GET /admin/ip-info", h.admin(h.ipInfo))
 	m.HandleFunc("POST /admin/nodes", h.admin(h.add))
 	m.HandleFunc("POST /admin/nodes/{id}/renew", h.admin(h.renew))
 	m.HandleFunc("POST /admin/nodes/{id}/uninstall", h.admin(h.uninstall))
@@ -409,6 +413,9 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 		if hasMore {
 			p.Sources = p.Sources[:pageSize]
 		}
+		if err == nil {
+			h.ipLookup.applySources(p.Sources)
+		}
 	}
 	if err != nil {
 		internalError(w, err)
@@ -444,6 +451,20 @@ func (h *server) status(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(nodes)
+}
+
+func (h *server) ipInfo(w http.ResponseWriter, r *http.Request, _ string) {
+	ips := r.URL.Query()["ip"]
+	if len(ips) > pageSize {
+		ips = ips[:pageSize]
+	}
+	views, err := h.ipLookup.views(r.Context(), ips)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(views)
 }
 
 func shellArgument(s string) string {
@@ -572,7 +593,15 @@ func (h *server) report(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeAPIResult(w, h.store.report(r.Context(), token, report, time.Now()))
+	err := h.store.report(r.Context(), token, report, time.Now())
+	if err == nil && len(report.Connections) > 0 {
+		ips := make([]string, len(report.Connections))
+		for i, c := range report.Connections {
+			ips[i] = c.SourceIP
+		}
+		h.ipLookup.enqueue(ips...)
+	}
+	writeAPIResult(w, err)
 }
 
 func (h *server) uninstallDone(w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/haoqianwei/sing-box-monitor/internal/wire"
@@ -24,7 +25,11 @@ var (
 	errName     = errors.New("node name is already in use")
 )
 
-const historyWindow = 7 * 24 * time.Hour
+const (
+	historyWindow   = 7 * 24 * time.Hour
+	ipInfoTTL       = 7 * 24 * time.Hour
+	ipInfoRetention = 30 * 24 * time.Hour
+)
 
 type store struct {
 	db *sql.DB
@@ -44,9 +49,21 @@ type filters struct {
 	Page             int
 }
 
+type ipInfo struct {
+	Country   string
+	Region    string
+	City      string
+	ISP       string
+	ASN       int
+	UpdatedAt int64
+}
+
 type sourceRow struct {
 	NodeID, Node, IP string
 	Last, Count      int64
+	Info             ipInfo
+	Location, ISP    string
+	Pending          bool
 }
 
 type connectionRow struct {
@@ -98,14 +115,14 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("database schema %d is newer than this program", version)
 	}
-	if version == 0 {
+	if version < 2 {
 		if _, err := tx.Exec(schema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("PRAGMA user_version=1"); err != nil {
+		if _, err := tx.Exec("PRAGMA user_version=2"); err != nil {
 			return err
 		}
 	}
@@ -225,7 +242,54 @@ func (s *store) prune(ctx context.Context, now time.Time) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, "DELETE FROM admin_sessions WHERE expires_at < ?", now.UnixMilli())
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "DELETE FROM ip_info WHERE updated_at < ?", now.Add(-ipInfoRetention).UnixMilli())
 	return err
+}
+
+func (s *store) saveIPInfo(ctx context.Context, ip string, info ipInfo) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO ip_info (ip, country, region, city, isp, asn, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(ip) DO UPDATE SET
+			country = excluded.country,
+			region = excluded.region,
+			city = excluded.city,
+			isp = excluded.isp,
+			asn = excluded.asn,
+			updated_at = excluded.updated_at`,
+		ip, info.Country, info.Region, info.City, info.ISP, info.ASN, info.UpdatedAt)
+	return err
+}
+
+func (s *store) getIPInfos(ctx context.Context, ips []string) (map[string]ipInfo, error) {
+	result := make(map[string]ipInfo, len(ips))
+	if len(ips) == 0 {
+		return result, nil
+	}
+	placeholders := strings.Repeat("?,", len(ips))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(ips))
+	for i, ip := range ips {
+		args[i] = ip
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT ip, country, region, city, isp, asn, updated_at
+		FROM ip_info WHERE ip IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ip string
+		var info ipInfo
+		if err := rows.Scan(&ip, &info.Country, &info.Region, &info.City, &info.ISP, &info.ASN, &info.UpdatedAt); err != nil {
+			return nil, err
+		}
+		result[ip] = info
+	}
+	return result, rows.Err()
 }
 
 func (s *store) nodes(ctx context.Context) ([]node, error) {
@@ -258,8 +322,13 @@ func (f filters) args() []any {
 }
 
 func (s *store) sources(ctx context.Context, f filters) ([]sourceRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.node_id, n.name, c.source_ip, max(c.started_at), count(*)`+filterSQL+
-		`GROUP BY c.node_id, c.source_ip ORDER BY max(c.started_at) DESC, c.node_id, c.source_ip LIMIT ? OFFSET ?`, f.args()...)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.node_id, s.name, s.source_ip, s.last_at, s.cnt,
+		COALESCE(i.country, ''), COALESCE(i.region, ''), COALESCE(i.city, ''),
+		COALESCE(i.isp, ''), COALESCE(i.asn, 0), COALESCE(i.updated_at, 0)
+		FROM (SELECT c.node_id, n.name, c.source_ip, max(c.started_at) AS last_at, count(*) AS cnt`+filterSQL+
+		`GROUP BY c.node_id, c.source_ip ORDER BY max(c.started_at) DESC, c.node_id, c.source_ip LIMIT ? OFFSET ?) s
+		LEFT JOIN ip_info i ON i.ip = s.source_ip
+		ORDER BY s.last_at DESC, s.node_id, s.source_ip`, f.args()...)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +336,8 @@ func (s *store) sources(ctx context.Context, f filters) ([]sourceRow, error) {
 	var result []sourceRow
 	for rows.Next() {
 		var r sourceRow
-		if err := rows.Scan(&r.NodeID, &r.Node, &r.IP, &r.Last, &r.Count); err != nil {
+		if err := rows.Scan(&r.NodeID, &r.Node, &r.IP, &r.Last, &r.Count,
+			&r.Info.Country, &r.Info.Region, &r.Info.City, &r.Info.ISP, &r.Info.ASN, &r.Info.UpdatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, r)

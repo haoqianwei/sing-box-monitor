@@ -153,6 +153,9 @@ th:last-child, td:last-child { padding-right: 19px; }
 .target-cell { min-width: 150px; }
 .target-value { display: block; overflow-wrap: anywhere; }
 .target-value + .target-value { margin-top: 3px; }
+.ip-info-cell { min-width: 170px; }
+.ip-info-value { display: block; overflow-wrap: anywhere; }
+.ip-info-value + .ip-info-value { margin-top: 3px; font-size: 12px; }
 .empty { margin: 0; padding: 23px 19px; color: var(--muted); }
 .records > .empty, .agent-list > .empty { border-top: 1px solid #e8edf5; }
 .pagination { display: flex; justify-content: end; align-items: center; gap: 10px; padding: 12px 19px; border-top: 1px solid #e7edf4; }

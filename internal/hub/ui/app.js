@@ -47,6 +47,75 @@
     });
   }
 
+  const pendingCells = Array.from(document.querySelectorAll("[data-ip-pending]"));
+  if (pendingCells.length > 0) {
+    let remaining = pendingCells;
+    let attempts = 0;
+
+    function renderIPInfo(cell, info) {
+      if (info && info.pending && !info.location && !info.isp) {
+        return false;
+      }
+      cell.textContent = "";
+      if (info && (info.location || info.isp)) {
+        if (info.location) {
+          const location = document.createElement("span");
+          location.className = "ip-info-value";
+          location.textContent = info.location;
+          cell.appendChild(location);
+        }
+        if (info.isp) {
+          const isp = document.createElement("span");
+          isp.className = info.location ? "ip-info-value muted" : "ip-info-value";
+          isp.textContent = info.isp;
+          cell.appendChild(isp);
+        }
+      } else {
+        const empty = document.createElement("span");
+        empty.className = "muted";
+        empty.textContent = "—";
+        cell.appendChild(empty);
+      }
+      cell.removeAttribute("data-ip-pending");
+      return true;
+    }
+
+    async function refreshIPInfo() {
+      if (remaining.length === 0) return;
+      if (document.hidden) {
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) refreshIPInfo();
+        }, {once: true});
+        return;
+      }
+      attempts += 1;
+      const ips = [...new Set(remaining.map((cell) => cell.dataset.ipPending).filter(Boolean))];
+      if (ips.length === 0) return;
+      const params = new URLSearchParams();
+      for (const ip of ips) params.append("ip", ip);
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch("/admin/ip-info?" + params.toString(), {redirect: "error", signal: controller.signal});
+        if (!response.ok) throw new Error("IP info unavailable");
+        const data = await response.json();
+        remaining = remaining.filter((cell) => !renderIPInfo(cell, data[cell.dataset.ipPending]));
+      } catch {
+        // Retry until attempts are exhausted, then settle remaining cells.
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      if (remaining.length > 0 && attempts < 12) {
+        window.setTimeout(refreshIPInfo, 1500);
+      } else if (remaining.length > 0) {
+        for (const cell of remaining) renderIPInfo(cell, null);
+        remaining = [];
+      }
+    }
+
+    window.setTimeout(refreshIPInfo, 1200);
+  }
+
   const list = document.querySelector("[data-poll-nodes]");
   const hint = document.querySelector("[data-poll-state]");
   if (!list || !hint) return;
