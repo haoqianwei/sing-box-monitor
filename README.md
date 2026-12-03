@@ -1,10 +1,10 @@
 # sing-box-monitor
 
-用一个网页查看多台 sing-box 节点的在线状态、近期来源 IP 和目标地址。Hub 跑在 Docker 容器里，节点上的 Agent 作为 systemd 服务运行。Agent 从本机 sing-box gRPC 采集数据，通过 HTTPS 主动上报。
+在一个网页查看多台 sing-box 节点的在线状态、近期来源 IP 和目标地址。每台节点的 Agent 通过 HTTPS 向 Hub 上报。
 
 ## 运行 Hub
 
-创建 `.env`，填写随机管理员密码和 Agent 能访问的 Hub 地址。公网地址应使用 HTTPS。
+创建 `.env`，填入浏览器和 Agent 都能访问的 HTTPS 地址，以及至少 12 字节的管理员密码。
 
 ```dotenv
 MONITOR_PUBLIC_URL=https://monitor.example.com
@@ -19,26 +19,23 @@ docker run -d --name sing-box-monitor --restart unless-stopped \
   ghcr.io/haoqianwei/sing-box-monitor:v0.1.0
 ```
 
-将 HTTPS 入口转发到 Hub 的容器端口 `8080`。示例中的端口映射供主机上的反向代理访问。如果代理也跑在 Docker 中，可以让它通过共享网络访问 Hub。登录页面使用 `.env` 中的管理员密码。
+将 HTTPS 请求转发到容器端口 `8080`。示例将端口绑定到宿主机回环地址，供宿主机上的反向代理访问。首次打开 Hub 时，使用 `.env` 中的密码登录。
 
-| 环境变量 | 配置 |
-| --- | --- |
-| `MONITOR_PUBLIC_URL` | 对外 URL。Hub 用它生成安装命令，仅在本地调试时接受回环 HTTP 地址。 |
-| `MONITOR_ADMIN_PASSWORD` | 管理员密码，至少 12 字节。 |
-| `MONITOR_LISTEN` | 容器监听地址，默认 `:8080`。 |
-| `MONITOR_DATA_DIR` | SQLite 数据目录，默认为 `/data`。使用命名卷可跨容器重建保留数据。 |
-| `MONITOR_ASSET_DIR` | Agent 发布文件目录，Docker 镜像默认使用 `/opt/agent-assets`，已经包含 Linux amd64 和 arm64 的二进制及校验值。 |
+重建容器时沿用挂载到 `/data` 的命名卷，即可保留节点和连接记录。健康检查路径是 `/healthz`。
 
-镜像内置健康检查。HTTP 健康检查路径是 `/healthz`。对某个版本重新部署时继续使用原来的数据卷。若 GHCR 镜像包是私有的，拉取端需要有读取权限。
+## 接入 Agent
 
-## 添加和移除 Agent
+Hub 镜像和 Agent 均支持 Linux `amd64`、`arm64`。节点需运行 sing-box 1.14.x，以 `-C` 加载单个配置目录，并使用支持 `LoadCredential` 的 systemd 管理服务。
 
-1. 在 Hub 的「Agent 管理」页输入节点名，复制安装命令到目标 Linux 主机执行。节点需要 systemd，支持 `LoadCredential`，并运行由 systemd 管理、使用 `-D` 和 `-C` 的 sing-box 1.14.x。
-2. 安装命令下载当前 Hub 镜像内的对应架构二进制并校验 SHA-256。程序在本机启用回环 gRPC API、注册 Agent 并启动 systemd 服务。首次启用 API 需要重启 sing-box，注册成功并收到首批上报后，Hub 会显示节点状态。
-3. 在「连接监控」查看过去 24 小时或 7 天的记录。可以按节点、来源 IP 或目标地址筛选。最近出现时间和连接次数按连接开始时间计算。目标域名使用 sing-box 能识别到的值。
-4. 点「卸载」并把新生成的命令在对应节点执行。Hub 收到回执后立即删除该节点、凭据、状态及全部连接历史。如果节点无法访问，可在 Hub 强制移除并删除数据。
+1. 在 Hub 的「Agent 管理」页输入节点名，点「生成安装命令」。
+2. 在目标节点执行命令。首次启用本机 API 会重启 sing-box。
+3. 节点显示「在线」后，在「连接监控」按节点、来源 IP 或目标地址查询最近 24 小时或 7 天的连接。记录按连接建立时间统计，保留 7 天。
 
-Agent 通过限量内存队列补发短时中断期间采集的记录。队列溢出或 Agent 与 sing-box 同时重启时，未上报的连接可能丢失。服务在线与 gRPC 采集状态独立显示。
+Agent 会补发短时断网期间采集的记录。队列溢出或 Agent 与 sing-box 同时重启时，尚未上报的连接可能丢失。
+
+## 卸载 Agent
+
+在「Agent 管理」点「生成卸载命令」，在对应节点执行。Hub 收到卸载回执后，会立即撤销该节点的凭据并删除全部连接记录。节点无法访问时，可在后台点「强制移除」，清空 Hub 上的节点数据。
 
 ## 许可证
 
