@@ -5,6 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}} · sing-box Monitor</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/app.js" defer></script>
 </head>
@@ -70,65 +71,111 @@
 </html>
 {{end}}
 
+{{define "page-count"}}共 {{.Overview.Rows}} 条{{if .Pages}} · 第 {{.Filter.Page}} / {{.Pages}} 页{{end}}{{end}}
+
+{{define "scope"}}
+{{if or .Filter.IP .Filter.Target .Filter.Node}}
+<nav class="scope" aria-label="当前筛选">
+  {{if .Filter.Node}}<a href="{{link .View .Range "" .Filter.IP .Filter.Target 1}}" title="移除节点筛选">节点 · {{or .SelectedNode "未知节点"}} ×</a>{{end}}
+  {{if .Filter.IP}}<a href="{{link .View .Range .Filter.Node "" .Filter.Target 1}}" title="移除来源筛选">来源 · {{.Filter.IP}} ×</a>{{end}}
+  {{if .Filter.Target}}<a href="{{link .View .Range .Filter.Node .Filter.IP "" 1}}" title="移除目标筛选">目标 · {{targetName .Filter.Target}} ×</a>{{end}}
+  <a href="{{link .View .Range "" "" "" 1}}">清空筛选</a>
+</nav>
+{{end}}
+{{end}}
+
 {{define "dashboard"}}
 {{template "head" .}}
 <body class="shell">
   {{template "shell" .}}
   <main id="content" class="content">
-    <header class="page-header">
+    <header class="page-header dashboard-header">
       <h1>连接监控</h1>
-      <a class="button secondary" href="/admin">管理 Agent</a>
+      <div class="refresh">
+        <span class="muted">流量更新 {{.Updated}}</span>
+        <a class="button secondary" href="{{link .View .Range .Filter.Node .Filter.IP .Filter.Target .Filter.Page}}">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>刷新
+        </a>
+      </div>
     </header>
 
-    <section class="panel overview" aria-label="流量概览">
-      <form class="filters" action="/" method="get">
-        <input type="hidden" name="view" value="{{.View}}">
-        <label class="field">
-          <span>节点</span>
-          <select name="node">
-            <option value="">所有节点</option>
-            {{range .Nodes}}
-            <option value="{{.ID}}" {{if eq .ID $.Filter.Node}}selected{{end}}>{{.Name}}</option>
-            {{end}}
-          </select>
-        </label>
-        <label class="field">
-          <span>时间范围</span>
-          <select name="range">
-            <option value="24h" {{if eq .Range "24h"}}selected{{end}}>近 24 小时</option>
-            <option value="today" {{if eq .Range "today"}}selected{{end}}>今天</option>
-            <option value="7d" {{if eq .Range "7d"}}selected{{end}}>近 7 天</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>来源 IP</span>
-          <input type="search" name="ip" value="{{.Filter.IP}}" placeholder="如 192.0.2.10" autocomplete="off" spellcheck="false">
-        </label>
-        <label class="field">
-          <span>目标地址</span>
-          <input type="search" name="target" value="{{.Filter.Target}}" title="输入域名或 IP 进行搜索，以 = 开头精确匹配主机" placeholder="域名或 IP" autocomplete="off" spellcheck="false">
-        </label>
-        <button class="button primary" type="submit">查询</button>
-        {{if or .Filter.Node .Filter.IP .Filter.Target (ne .Range "24h")}}
-        <a class="reset" href="/?view={{.View}}">重置</a>
+    <section class="node-section panel" aria-labelledby="nodes-title">
+      <div class="node-heading" data-node-summary>
+        <h2 id="nodes-title">节点状态</h2>
+        {{if .Nodes}}<span class="node-totals"><b data-online>{{.Overview.Online}}</b> 在线 · <b data-active>{{.Overview.Active}}</b> 活跃连接</span>
+        <span class="muted" data-poll-state>节点每 15 秒刷新</span>{{end}}
+      </div>
+      {{if .Nodes}}
+      <div class="node-grid" data-poll-nodes>
+        {{range .Nodes}}
+        <a class="node-card" data-node="{{.ID}}" {{if eq $.Filter.Node .ID}}aria-current="true" title="查看全部节点" href="{{link $.View $.Range "" $.Filter.IP $.Filter.Target 1}}"{{else}}title="只查看 {{.Name}} 的流量" href="{{link $.View $.Range .ID $.Filter.IP $.Filter.Target 1}}"{{end}}>
+          <div class="node-top">
+            <h3>{{.Name}}</h3>
+            {{template "node-badge" .}}
+            <span class="node-active"><strong data-field="active">{{.Active}}</strong> 连接</span>
+          </div>
+          <p class="node-time">心跳 {{template "node-time" .}}</p>
+          <p class="dropped" data-dropped-row {{if not .Dropped}}hidden{{end}}>丢弃记录 <strong data-field="dropped">{{.Dropped}}</strong></p>
+        </a>
         {{end}}
-      </form>
+      </div>
+      <p class="empty" data-node-empty hidden>还没有节点。<a href="/admin">添加 Agent</a></p>
+      {{else}}
+      <p class="empty">还没有节点。<a href="/admin">添加 Agent</a></p>
+      {{end}}
+    </section>
+
+    <section class="panel overview" aria-label="流量概览">
+      <div class="overview-tools">
+        <nav class="segments" aria-label="时间范围">
+          <a href="{{link .View "today" .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .Range "today"}}aria-current="page"{{end}}>今天</a>
+          <a href="{{link .View "24h" .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .Range "24h"}}aria-current="page"{{end}}>近 24 小时</a>
+          <a href="{{link .View "7d" .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .Range "7d"}}aria-current="page"{{end}}>近 7 天</a>
+        </nav>
+        <details class="filter-panel">
+          <summary class="button secondary">筛选 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></summary>
+          <form class="filters" action="/" method="get">
+            <input type="hidden" name="range" value="{{.Range}}">
+            <input type="hidden" name="view" value="{{.View}}">
+            <label class="field">
+              <span>节点</span>
+              <select name="node">
+                <option value="">所有节点</option>
+                {{range .Nodes}}
+                <option value="{{.ID}}" {{if eq .ID $.Filter.Node}}selected{{end}}>{{.Name}}</option>
+                {{end}}
+              </select>
+            </label>
+            <label class="field">
+              <span>来源 IP</span>
+              <input type="search" name="ip" value="{{.Filter.IP}}" placeholder="如 192.0.2.10" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="field">
+              <span>目标地址 <small class="muted">以 = 开头精确匹配</small></span>
+              <input type="search" name="target" value="{{.Filter.Target}}" title="以 = 开头精确匹配主机" placeholder="域名或 IP" autocomplete="off" spellcheck="false">
+            </label>
+            <button class="button primary" type="submit">查询</button>
+          </form>
+        </details>
+      </div>
+      {{template "scope" .}}
       {{with .Overview}}
-      <dl class="metrics" data-selected-node="{{$.Filter.Node}}">
-        <div><dt>总流量</dt><dd>{{if .Measured}}{{bytes .Total}}{{else}}—{{end}}</dd></div>
-        <div><dt>今日流量</dt><dd>{{if .Measured}}{{bytes .Today}}{{else}}—{{end}}</dd></div>
+      <dl class="metrics">
+        <div><dt>{{if eq $.Range "today"}}今日{{else}}总{{end}}流量</dt><dd>{{if .Measured}}{{bytes .Total}}{{else}}—{{end}}</dd></div>
+        <div><dt class="download">下载</dt><dd>{{if .Measured}}{{bytes .Download}}{{else}}—{{end}}</dd></div>
+        <div><dt class="upload">上传</dt><dd>{{if .Measured}}{{bytes .Upload}}{{else}}—{{end}}</dd></div>
         <div><dt>独立来源 IP</dt><dd>{{.Sources}}</dd></div>
-        <div><dt>在线节点</dt><dd data-online>{{.Online}}</dd></div>
-        <div><dt>活跃连接</dt><dd data-active>{{.Active}}</dd></div>
       </dl>
       <div class="section-title panel-heading">
-        <h2>流量趋势 <small class="muted">UTC+8</small></h2>
-        {{if .Measured}}<div class="legend"><span>下载 {{bytes .Download}}</span><span>上传 {{bytes .Upload}}</span></div>{{end}}
+        <h2>流量趋势 <small class="muted">UTC+8 · {{if eq $.Range "7d"}}按天{{else}}按小时{{end}}</small></h2>
+        {{if and .Measured (ne $.Range "today")}}<span class="muted">今日流量 <strong>{{bytes .Today}}</strong></span>{{end}}
       </div>
       {{if .Peak}}
-      <div class="chart">
+      <div class="plot">
+        <div class="scale" aria-hidden="true"><span>{{bytes .Peak}}</span><span>{{bytes (half .Peak)}}</span><span>0</span></div>
+        <div class="chart">
         {{range .Trend}}
-        <div class="column" tabindex="0" aria-label="{{.Label}} 下载 {{bytes .Download}} 上传 {{bytes .Upload}}">
+        <div class="column" role="img" tabindex="0" aria-label="{{.Label}} 下载 {{bytes .Download}} 上传 {{bytes .Upload}}">
           <svg viewBox="0 0 20 100" preserveAspectRatio="none" aria-hidden="true">
             <rect width="20" height="{{height (sum .Download .Upload) $.Overview.Peak}}" fill="#69c7bd"/>
             <rect width="20" height="{{height .Download $.Overview.Peak}}" fill="#1658d1"/>
@@ -136,43 +183,53 @@
           <span>{{.Tick}}</span>
         </div>
         {{end}}
+        </div>
       </div>
       {{else if .Measured}}<p class="empty">这段时间内没有流量。</p>
       {{else}}<p class="empty">{{if .Sources}}当前记录未采集流量，请检查 Agent 版本。{{else}}当前范围内暂无连接。{{end}}</p>{{end}}
       {{end}}
     </section>
-    <section class="panel records" aria-labelledby="records-title">
+    <section id="records" class="panel records" aria-labelledby="records-title">
       <div class="section-title panel-heading">
-        <h2 id="records-title">{{if eq .View "connections"}}连接明细{{else}}流量排行{{end}}</h2>
+        <div class="record-title"><h2 id="records-title">{{if eq .View "connections"}}连接明细{{else}}流量排行{{end}}</h2>
+          <span class="muted">{{template "page-count" .}}</span></div>
         <div class="segments" aria-label="查看方式">
-          <a href="{{link "sources" .Range .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .View "sources"}}aria-current="page"{{end}}>来源 IP</a>
-          <a href="{{link "targets" .Range .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .View "targets"}}aria-current="page"{{end}}>目标</a>
-          <a href="{{link "users" .Range .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .View "users"}}aria-current="page"{{end}}>用户</a>
-          <a href="{{link "nodes" .Range .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .View "nodes"}}aria-current="page"{{end}}>节点</a>
-          <a href="{{link "connections" .Range .Filter.Node .Filter.IP .Filter.Target 1}}" {{if eq .View "connections"}}aria-current="page"{{end}}>明细</a>
+          <a href="{{link "sources" .Range .Filter.Node .Filter.IP .Filter.Target 1}}#records" {{if eq .View "sources"}}aria-current="page"{{end}}>来源 IP</a>
+          <a href="{{link "targets" .Range .Filter.Node .Filter.IP .Filter.Target 1}}#records" {{if eq .View "targets"}}aria-current="page"{{end}}>目标</a>
+          <a href="{{link "users" .Range .Filter.Node .Filter.IP .Filter.Target 1}}#records" {{if eq .View "users"}}aria-current="page"{{end}}>用户</a>
+          <a href="{{link "nodes" .Range .Filter.Node .Filter.IP .Filter.Target 1}}#records" {{if eq .View "nodes"}}aria-current="page"{{end}}>节点</a>
+          <a href="{{link "connections" .Range .Filter.Node .Filter.IP .Filter.Target 1}}#records" {{if eq .View "connections"}}aria-current="page"{{end}}>明细</a>
         </div>
       </div>
 
+      {{if or .Filter.IP .Filter.Target .Filter.Node}}
+      <div class="trail">
+        {{if .Filter.Node}}<span>节点 · {{.SelectedNode}}</span>{{end}}
+        {{if .Filter.IP}}<a href="{{link "sources" .Range .Filter.Node "" "" 1}}#records">全部来源</a><span>›</span><a href="{{link "targets" .Range .Filter.Node .Filter.IP "" 1}}#records">{{.Filter.IP}}</a>{{end}}
+        {{if .Filter.Target}}<span>目标 · {{targetName .Filter.Target}}</span>{{end}}
+        <a href="{{link .View .Range "" "" "" 1}}#records">清空筛选</a>
+      </div>
+      {{end}}
       {{if eq .View "connections"}}
       {{if .Connections}}
       <div class="table-scroll" tabindex="0" aria-label="连接明细表">
-        <table>
+        <table class="connections">
           <thead><tr><th scope="col">连接时间</th><th scope="col">节点</th><th scope="col">来源 IP</th><th scope="col">目标地址</th><th>用户</th><th>累计下载</th><th>累计上传</th><th>连接时长</th><th scope="col">入站</th></tr></thead>
           <tbody>
             {{range .Connections}}
             <tr>
               <td class="time-cell"><time datetime="{{date .StartedAt}}">{{date .StartedAt}}</time></td>
               <td>{{.Node}}</td>
-              <td class="network">{{.SourceIP}}</td>
-              <td class="target-cell">
+              <td class="network"><a href="{{link "targets" $.Range $.Filter.Node .SourceIP "" 1}}">{{.SourceIP}}</a></td>
+              <td class="target-cell" data-label="目标">
                 {{if .Destination}}<span class="network target-value">{{.Destination}}</span>{{end}}
                 {{if .Domain}}{{if ne .Domain .Destination}}<span class="network target-value {{if .Destination}}muted{{end}}">{{.Domain}}</span>{{end}}{{end}}
                 {{if not (or .Destination .Domain)}}—{{end}}
               </td>
-              <td>{{or .User "—"}}</td>
-              {{if .ObservedAt}}<td>{{bytes .Download}}</td><td>{{bytes .Upload}}</td>{{else}}<td colspan="2">未采集</td>{{end}}
-              <td>{{.Duration}}</td>
-              <td class="network">{{if .Inbound}}{{.Inbound}}{{else}}—{{end}}</td>
+              <td data-label="用户">{{or .User "—"}}</td>
+              {{if .ObservedAt}}<td data-label="累计下载">{{bytes .Download}}</td><td data-label="累计上传">{{bytes .Upload}}</td>{{else}}<td colspan="2">未采集</td>{{end}}
+              <td data-label="时长">{{.Duration}}</td>
+              <td data-label="入站" class="network">{{if .Inbound}}{{.Inbound}}{{else}}—{{end}}</td>
             </tr>
             {{end}}
           </tbody>
@@ -182,7 +239,7 @@
       {{else}}
       {{if .Ranking}}
       <div class="table-scroll" tabindex="0" aria-label="流量排行表">
-        <table>
+        <table class="ranking">
           <thead><tr>
             <th>{{if eq .View "sources"}}来源 IP{{else if eq .View "targets"}}目标域名 / IP{{else if eq .View "users"}}用户{{else}}节点{{end}}</th>
             <th>总流量</th><th>占比</th><th>下载 / 上传</th>
@@ -193,16 +250,16 @@
             {{range .Ranking}}
             <tr>
               <td class="network">
-                {{if eq $.View "sources"}}<a href="{{link "targets" $.Range $.Filter.Node .Label $.Filter.Target 1}}">{{.Label}}</a>
-                {{else if and (eq $.View "targets") .Label}}<a href="{{details $.Filter.Node $.Filter.IP $.Range .Label}}">{{.Label}}</a>
+                {{if eq $.View "sources"}}<a href="{{link "targets" $.Range $.Filter.Node .Label $.Filter.Target 1}}#records">{{.Label}}</a>
+                {{else if and (eq $.View "targets") .Label}}<a href="{{details $.Filter.Node $.Filter.IP $.Range .Label}}#records">{{.Label}}</a>
                 {{else}}{{or .Label "未标识"}}{{end}}
               </td>
               {{if .Measured}}
               <td><strong>{{bytes (sum .Upload .Download)}}</strong></td>
-              <td>{{.Share $.Overview.Total}}</td><td>{{bytes .Download}}<br><small class="muted">{{bytes .Upload}}</small></td>
+              <td>{{.Share $.Overview.Total}}{{if $.Overview.Total}}<meter aria-hidden="true" min="0" max="{{$.Overview.Total}}" value="{{sum .Upload .Download}}"></meter>{{end}}</td><td data-label="下载 / 上传">{{bytes .Download}}<br><small class="muted">{{bytes .Upload}}</small></td>
               {{else}}<td colspan="3" class="muted">未采集</td>{{end}}
               {{if eq $.View "sources"}}
-              <td class="ip-info-cell"{{if .Pending}} data-ip-pending="{{.Label}}"{{end}}>
+              <td class="ip-info-cell" data-label="IP 信息"{{if .Pending}} data-ip-pending="{{.Label}}"{{end}}>
                 {{if or .Location .ISP}}
                 {{if .Location}}<span class="ip-info-value">{{.Location}}</span>{{end}}
                 {{if .ISP}}<span class="ip-info-value{{if .Location}} muted{{end}}">{{.ISP}}</span>{{end}}
@@ -212,10 +269,10 @@
                 <span class="muted">—</span>
                 {{end}}
               </td>
-              {{else}}<td>{{.Sources}}</td>{{end}}
-              {{if ne $.View "nodes"}}<td>{{.Nodes}}</td>{{end}}
-              <td>{{.Count}}</td>
-              <td class="time-cell"><time datetime="{{date .Last}}">{{date .Last}}</time><br><small class="muted"><time datetime="{{date .First}}">{{date .First}}</time></small></td>
+              {{else}}<td data-label="来源 IP 数">{{.Sources}}</td>{{end}}
+              {{if ne $.View "nodes"}}<td data-label="节点">{{.Nodes}}</td>{{end}}
+              <td data-label="连接数">{{.Count}}</td>
+              <td class="time-cell" data-label="最近活动 / 首次连接"><time datetime="{{date .Last}}">{{date .Last}}</time><br><small class="muted"><time datetime="{{date .First}}">{{date .First}}</time></small></td>
             </tr>
             {{end}}
           </tbody>
@@ -223,41 +280,31 @@
       </div>
       {{else}}<p class="empty">这个时间范围内没有符合条件的记录。</p>{{end}}
       {{end}}
-      {{if or .Previous .Next}}
-      <nav class="pagination" aria-label="连接记录分页">
-        {{if .Previous}}<a class="button secondary compact" href="{{.Previous}}" rel="prev">上一页</a>{{end}}
-        <span class="muted">第 {{.Filter.Page}} 页</span>
-        {{if .Next}}<a class="button secondary compact" href="{{.Next}}" rel="next">下一页</a>{{end}}
+      {{if gt .Pages 1}}
+      <nav class="pagination" aria-label="记录分页">
+        <span class="muted">{{template "page-count" .}}</span>
+        <div class="page-links">
+          {{if .Previous}}
+          <a class="button secondary compact" href="{{.First}}">首页</a>
+          <a class="button secondary compact" href="{{.Previous}}" rel="prev">上一页</a>
+          {{end}}
+          {{if .Next}}
+          <a class="button secondary compact" href="{{.Next}}" rel="next">下一页</a>
+          <a class="button secondary compact" href="{{.Last}}">末页</a>
+          {{end}}
+        </div>
+        <form action="/#records" method="get" class="page-jump">
+          <input type="hidden" name="view" value="{{.View}}">
+          <input type="hidden" name="range" value="{{.Range}}">
+          <input type="hidden" name="node" value="{{.Filter.Node}}">
+          <input type="hidden" name="ip" value="{{.Filter.IP}}">
+          <input type="hidden" name="target" value="{{.Filter.Target}}">
+          <input type="number" name="page" aria-label="跳转页码" min="1" max="{{.Pages}}" value="{{.Filter.Page}}" required>
+          <button class="button secondary compact">跳转</button>
+        </form>
       </nav>
       {{end}}
     </section>
-    <section class="node-section" aria-labelledby="nodes-title">
-      <div class="section-title">
-        <h2 id="nodes-title">节点状态</h2>
-        {{if .Nodes}}<span class="muted" data-poll-state>每 15 秒刷新</span>{{end}}
-      </div>
-      {{if .Nodes}}
-      <div class="node-grid" data-poll-nodes>
-        {{range .Nodes}}
-        <article class="node-card" data-node="{{.ID}}">
-          <div class="node-top">
-            <h3>{{.Name}}</h3>
-            {{template "node-badge" .}}
-          </div>
-          <dl class="node-stats">
-            <div><dt>活跃连接</dt><dd class="figure" data-field="active">{{.Active}}</dd></div>
-            <div><dt>最近心跳</dt><dd>{{template "node-time" .}}</dd></div>
-          </dl>
-          <p class="dropped" data-dropped-row {{if not .Dropped}}hidden{{end}}>丢弃记录 <strong data-field="dropped">{{.Dropped}}</strong></p>
-        </article>
-        {{end}}
-      </div>
-      <p class="empty panel" data-node-empty hidden>还没有节点。<a href="/admin">添加 Agent</a></p>
-      {{else}}
-      <p class="empty panel">还没有节点。<a href="/admin">添加 Agent</a></p>
-      {{end}}
-    </section>
-
   </main>
 </body>
 </html>
@@ -301,7 +348,7 @@
     <section class="panel agent-list" aria-labelledby="agent-title">
       <div class="section-title panel-heading">
         <h2 id="agent-title">已登记节点</h2>
-        {{if .Nodes}}<span class="muted" data-poll-state>每 15 秒刷新</span>{{end}}
+        {{if .Nodes}}<span class="muted" data-poll-state>节点每 15 秒刷新</span>{{end}}
       </div>
       {{if .Nodes}}
       <div class="table-scroll" tabindex="0" aria-label="已登记节点表" data-poll-nodes>
@@ -312,8 +359,8 @@
             <tr data-node="{{.ID}}">
               <td class="node-name">{{.Name}}</td>
               <td>{{template "node-badge" .}}</td>
-              <td data-field="active">{{.Active}}</td>
-              <td class="time-cell">{{template "node-time" .}}</td>
+              <td data-label="活跃连接" data-field="active">{{.Active}}</td>
+              <td data-label="最近心跳" class="time-cell">{{template "node-time" .}}</td>
               <td>
                 <div class="actions">
                   <form method="post" action="/admin/nodes/{{.ID}}/renew" data-action="renew" {{if not .CanRenew}}hidden{{end}}>

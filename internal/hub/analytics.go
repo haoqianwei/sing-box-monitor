@@ -16,6 +16,7 @@ type bucket struct {
 }
 
 type overview struct {
+	Rows                              int
 	Upload, Download, Today, Peak     int64
 	Sources, Measured, Online, Active int
 	Trend                             []bucket
@@ -62,11 +63,20 @@ const matchSQL = ` FROM connections c JOIN nodes n ON n.id=c.node_id
           ELSE instr(lower(c.destination),lower(?4))>0 OR instr(lower(c.domain),lower(?4))>0 END `
 
 func (f filters) args() []any          { return []any{f.Since, f.Node, f.IP, f.Target} }
-func (f filters) paged(size int) []any { return append(f.args(), size+1, (f.Page-1)*size) }
+func (f filters) paged(size int) []any { return append(f.args(), size, (f.Page-1)*size) }
 
-func (s *store) overview(ctx context.Context, f filters, now time.Time, span string) (overview, error) {
+var rankGroup = map[string]string{
+	"sources": "c.source_ip", "nodes": "n.name", "users": "c.username", "targets": hostSQL,
+}
+
+func (s *store) overview(ctx context.Context, f filters, now time.Time, span, view string) (overview, error) {
 	var o overview
-	err := s.db.QueryRowContext(ctx, `SELECT count(distinct c.source_ip),count(nullif(c.observed_at,0))`+matchSQL, f.args()...).Scan(&o.Sources, &o.Measured)
+	// Count the same groups the selected table displays, before LIMIT/OFFSET.
+	count := "count(*)"
+	if group, ok := rankGroup[view]; ok {
+		count = "count(distinct " + group + ")"
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT count(distinct c.source_ip),count(nullif(c.observed_at,0)),`+count+matchSQL, f.args()...).Scan(&o.Sources, &o.Measured, &o.Rows)
 	if err != nil {
 		return o, err
 	}
@@ -122,8 +132,7 @@ func midnight(now time.Time) int64 {
 
 // Group each connection once, including connections that span several hours.
 func (s *store) ranking(ctx context.Context, f filters, view string) ([]rankRow, error) {
-	group := map[string]string{"sources": "c.source_ip", "nodes": "n.name", "users": "c.username",
-		"targets": hostSQL}[view]
+	group := rankGroup[view]
 	rows, err := s.db.QueryContext(ctx, `WITH matched AS (
    SELECT `+group+` AS label,n.name,c.source_ip,c.node_id,c.connection_id,c.started_at,c.observed_at`+matchSQL+`
  ), usage AS (

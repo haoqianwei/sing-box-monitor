@@ -53,15 +53,16 @@ type server struct {
 }
 
 type page struct {
-	Title, CSRF, Message string
-	Nodes                []nodeView
-	Overview             overview
-	Ranking              []rankRow
-	Connections          []connectionRow
-	Filter               filters
-	Range, View          string
-	Previous, Next       string
-	Command, Notice      string
+	Title, CSRF, Message               string
+	Nodes                              []nodeView
+	Overview                           overview
+	Ranking                            []rankRow
+	Connections                        []connectionRow
+	Filter                             filters
+	Range, View, Updated, SelectedNode string
+	Pages                              int
+	First, Previous, Next, Last        string
+	Command, Notice                    string
 }
 
 type nodeView struct {
@@ -156,9 +157,13 @@ func newServer(cfg Config) (*server, error) {
 		signingKey: key, salt: []byte(wire.Token(16))}
 	h.passwordHash = h.hashPassword(cfg.Password)
 	h.tmpl, err = template.New("pages").Funcs(template.FuncMap{
-		"date": isoDate, "bytes": bytesText, "link": pageURL,
-		"sum":    func(a, b int64) int64 { return a + b },
-		"height": func(n, peak int64) float64 { return 100 * float64(n) / float64(max(1, peak)) },
+		"date":       isoDate,
+		"bytes":      bytesText,
+		"link":       pageURL,
+		"targetName": func(target string) string { return strings.TrimPrefix(target, "=") },
+		"half":       func(n int64) int64 { return n / 2 },
+		"sum":        func(a, b int64) int64 { return a + b },
+		"height":     func(n, peak int64) float64 { return 100 * float64(n) / float64(max(1, peak)) },
 		"details": func(n, ip, span, target string) string {
 			return pageURL("connections", span, n, ip, "="+target, 1)
 		},
@@ -201,7 +206,7 @@ func (h *server) routes() http.Handler {
 	m.HandleFunc("GET /download/{arch}/{file}", h.download)
 	m.HandleFunc("GET /assets/{file}", func(w http.ResponseWriter, r *http.Request) {
 		switch r.PathValue("file") {
-		case "app.css", "app.js":
+		case "app.css", "app.js", "favicon.svg":
 			http.ServeFileFS(w, r, web, "ui/"+r.PathValue("file"))
 		default:
 			http.NotFound(w, r)
@@ -404,8 +409,8 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 		ip = normalized
 	}
 	f := filters{Node: strings.TrimSpace(q.Get("node")), IP: ip, Target: strings.TrimSpace(q.Get("target")),
-		Since: since, Page: min(100000, max(number, 1))}
-	p := page{Title: "连接监控", CSRF: csrf, Nodes: nodes, Filter: f, Range: span, View: "sources"}
+		Since: since, Page: max(number, 1)}
+	p := page{Title: "连接监控", Updated: now.In(zone).Format("15:04:05"), CSRF: csrf, Nodes: nodes, Filter: f, Range: span, View: "sources"}
 	switch v := q.Get("view"); v {
 	case "sources", "targets", "nodes", "users", "connections":
 		p.View = v
@@ -414,14 +419,14 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 			p.View = "connections"
 		}
 	}
-	p.Overview, err = h.store.overview(r.Context(), f, now, span)
+	p.Overview, err = h.store.overview(r.Context(), f, now, span, p.View)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	for _, n := range nodes {
-		if f.Node != "" && n.ID != f.Node {
-			continue
+		if n.ID == f.Node {
+			p.SelectedNode = n.Name
 		}
 		if n.Tone == "good" {
 			p.Overview.Online++
@@ -429,19 +434,17 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 		a, _ := strconv.Atoi(n.Active)
 		p.Overview.Active += a
 	}
-	hasMore := false
+	size := rankSize
+	if p.View == "connections" {
+		size = pageSize
+	}
+	p.Pages = (p.Overview.Rows + size - 1) / size
+	f.Page = min(f.Page, max(1, p.Pages))
+	p.Filter = f
 	if p.View == "connections" {
 		p.Connections, err = h.store.connections(r.Context(), f)
-		hasMore = len(p.Connections) > pageSize
-		if hasMore {
-			p.Connections = p.Connections[:pageSize]
-		}
 	} else {
 		p.Ranking, err = h.store.ranking(r.Context(), f, p.View)
-		hasMore = len(p.Ranking) > rankSize
-		if hasMore {
-			p.Ranking = p.Ranking[:rankSize]
-		}
 		if err == nil && p.View == "sources" {
 			h.ipLookup.applySources(p.Ranking)
 		}
@@ -450,11 +453,12 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 		internalError(w, err)
 		return
 	}
+	link := func(n int) string { return pageURL(p.View, span, f.Node, f.IP, f.Target, n) + "#records" }
 	if f.Page > 1 {
-		p.Previous = pageURL(p.View, span, f.Node, f.IP, f.Target, f.Page-1)
+		p.First, p.Previous = link(1), link(f.Page-1)
 	}
-	if hasMore && f.Page < 100000 {
-		p.Next = pageURL(p.View, span, f.Node, f.IP, f.Target, f.Page+1)
+	if f.Page < p.Pages {
+		p.Next, p.Last = link(f.Page+1), link(p.Pages)
 	}
 	h.render(w, "dashboard", p)
 }

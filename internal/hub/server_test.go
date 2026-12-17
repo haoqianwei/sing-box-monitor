@@ -20,6 +20,26 @@ import (
 	"github.com/haoqianwei/sing-box-monitor/internal/wire"
 )
 
+func TestFavicon(t *testing.T) {
+	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://localhost:8080", Password: "test-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.store.db.Close()
+	for _, name := range []string{"login", "dashboard", "manage"} {
+		w := httptest.NewRecorder()
+		h.render(w, name, page{})
+		if !strings.Contains(w.Body.String(), `href="/assets/favicon.svg"`) {
+			t.Errorf("%s is missing the favicon", name)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.routes().ServeHTTP(w, httptest.NewRequest("GET", "/assets/favicon.svg", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/svg+xml" || !strings.Contains(w.Body.String(), "<svg") {
+		t.Fatalf("unexpected favicon response: %d %s", w.Code, w.Header().Get("Content-Type"))
+	}
+}
+
 func TestHubLifecycleAndTargetDetails(t *testing.T) {
 	const adminPassword = "test-admin-password"
 	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://127.0.0.1:8080", Password: adminPassword})
@@ -192,4 +212,64 @@ func responseBody(t *testing.T, response *http.Response, err error, want int) st
 		t.Fatalf("HTTP %d, expected %d: %s", response.StatusCode, want, b)
 	}
 	return string(b)
+}
+
+func TestDashboardPagination(t *testing.T) {
+	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://localhost:8080", Password: "test-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.store.db.Close()
+	ctx := t.Context()
+	now := time.Now()
+	for _, name := range []string{"akko", "hhost", "lax4"} {
+		n, ticket, err := h.store.addNode(ctx, name, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = h.store.enroll(ctx, wire.Enrollment{NodeID: n.ID, Ticket: ticket, AgentToken: name, MonitorFrom: 1}, now); err != nil {
+			t.Fatal(err)
+		}
+		active := 12
+		report := wire.Report{StreamOK: true, Active: &active}
+		for i := 0; i < 34; i++ {
+			target := "example.org"
+			if i == 33 {
+				target = "other.test"
+			}
+			at := now.Add(-time.Duration(i%20) * time.Hour).UnixMilli()
+			report.Connections = append(report.Connections, wire.Connection{ID: strconv.Itoa(i), SourceIP: "192.168.1." + strconv.Itoa(i%21+1), Domain: target, StartedAt: at, ObservedAt: at, Download: int64(i+1) * 45000000, Upload: int64(i+1) * 5000000})
+		}
+		if err = h.store.report(ctx, name, report, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		view, page, count string
+		rows              int
+	}{
+		{"sources", "2", "共 21 条 · 第 2 / 3 页", 10},
+		{"sources", "999", "共 21 条 · 第 3 / 3 页", 1},
+		{"connections", "2", "共 99 条 · 第 2 / 2 页", 49},
+		{"nodes", "0", "共 3 条 · 第 1 / 1 页", 3},
+		{"users", "1", "共 1 条 · 第 1 / 1 页", 1},
+		{"targets", "1", "共 1 条 · 第 1 / 1 页", 1},
+	} {
+		w := httptest.NewRecorder()
+		h.dashboard(w, httptest.NewRequest("GET", "/?range=24h&target=example.org&view="+tt.view+"&page="+tt.page, nil), "")
+		body := w.Body.String()
+		if !strings.Contains(body, tt.count) || strings.Count(body, "<tr>") != tt.rows+1 || !strings.Contains(body, "</html>") {
+			t.Fatalf("unexpected pagination for %s page %s, want %s and %d rows", tt.view, tt.page, tt.count, tt.rows)
+		}
+		if tt.view == "sources" && tt.page == "2" {
+			for _, want := range []string{"首页", "末页", "上一页", "下一页", "跳转", `name="target" value="example.org"`, `max="3"`} {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q", want)
+				}
+			}
+			if strings.Index(body, "节点状态") > strings.Index(body, "流量趋势") {
+				t.Error("node status should precede chart")
+			}
+		}
+	}
 }

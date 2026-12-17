@@ -47,7 +47,7 @@ func TestHourlyTrafficAndRankings(t *testing.T) {
 	send(c)
 	send(c)
 	f := filters{Since: midnight(now), Page: 1}
-	o, err := s.overview(ctx, f, now, "today")
+	o, err := s.overview(ctx, f, now, "today", "sources")
 	if err != nil || o.Upload != 10 || o.Download != 75 || o.Today != 85 || o.Sources != 1 || len(o.Trend) != 2 || o.Trend[0].Download != 60 || o.Trend[1].Download != 15 {
 		t.Fatalf("overview %+v: %v", o, err)
 	}
@@ -65,12 +65,12 @@ func TestHourlyTrafficAndRankings(t *testing.T) {
 	f.IP = c.SourceIP
 	f.Target = "EXAMPLE"
 	f.Node = n.ID
-	o, err = s.overview(ctx, f, now, "7d")
+	o, err = s.overview(ctx, f, now, "7d", "sources")
 	if err != nil || len(o.Trend) != 7 || o.Total() != 165 || o.Today != 85 {
 		t.Fatalf("week: %+v %v", o, err)
 	}
 	f.IP = "192.0.2.2"
-	o, err = s.overview(ctx, f, now, "7d")
+	o, err = s.overview(ctx, f, now, "7d", "sources")
 	if err != nil || o.Total() != 0 {
 		t.Fatalf("filter: %+v %v", o, err)
 	}
