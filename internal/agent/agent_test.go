@@ -22,6 +22,38 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+func TestConnectionFiltersGenerate204(t *testing.T) {
+	for _, tt := range []struct {
+		domain, destination string
+		keep                bool
+	}{
+		{"connectivitycheck.gstatic.com", "192.0.2.2:443", false},
+		{"", "ConnectivityCheck.Google.Com.:80", false},
+		{"generate204.example.com", "", false},
+		{"", "www.gstatic.com:443", false},
+		{"WWW.GSTATIC.COM.", "192.0.2.2:443", false},
+		{"www.gstatic.com", "192.0.2.2:80", true},
+		{"", "fonts.gstatic.com:443", true},
+		{"", "www.gstatic.com.example.org:443", true},
+		{"", "https://www.gstatic.com/generate_204?test=1", false},
+		{"example.com/generate204", "", false},
+		{"example.com", "192.0.2.2:443", true},
+		{"mygenerate204.example.com", "example.com/generate_204.html", true},
+		{"", "example.com/?next=/generate204", true},
+	} {
+		for _, kind := range []pb.ConnectionEventType{
+			pb.ConnectionEventType_CONNECTION_EVENT_NEW, pb.ConnectionEventType_CONNECTION_EVENT_CLOSED,
+		} {
+			event := &pb.ConnectionEvent{Type: kind, Connection: &pb.Connection{
+				Id: "test", CreatedAt: 1, Source: "192.0.2.1", Domain: tt.domain, Destination: tt.destination,
+			}}
+			if _, ok := connection(event, 1); ok != tt.keep {
+				t.Errorf("%v domain=%q destination=%q: keep=%v, want %v", kind, tt.domain, tt.destination, ok, tt.keep)
+			}
+		}
+	}
+}
+
 func TestBacklogDoesNotDoubleCountReplayAndBoundsMemory(t *testing.T) {
 	b := newBacklog()
 	for i := 0; i <= wire.QueueSize; i++ {
@@ -38,7 +70,7 @@ func TestBacklogDoesNotDoubleCountReplayAndBoundsMemory(t *testing.T) {
 		t.Fatalf("unexpected initial report: dropped=%d, batch size=%d, stream healthy=%v, active=%v",
 			got.Dropped, len(got.Connections), got.StreamOK, got.Active)
 	}
-	b.acknowledge(len(got.Connections))
+	b.acknowledge(got.Connections)
 	b.push(got.Connections[0])
 	if got := b.size(); got != wire.QueueSize-wire.BatchSize {
 		t.Fatalf("replay changed backlog size to %d", got)
@@ -191,5 +223,43 @@ func TestRunRetriesUnacknowledgedConnectionBatch(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Agent did not stop")
+	}
+}
+
+func TestCollectDeltasDuringReportAndReset(t *testing.T) {
+	b := newBacklog()
+	active := make(map[string]wire.Connection)
+	start := &pb.ConnectionEvent{Id: "a", Connection: &pb.Connection{Id: "a", CreatedAt: 1, User: "alice", Source: "192.0.2.1", UplinkTotal: 4, DownlinkTotal: 7}}
+	update := &pb.ConnectionEvent{Id: "a", Type: pb.ConnectionEventType_CONNECTION_EVENT_UPDATE, UplinkDelta: 3, DownlinkDelta: 10}
+	collect(&pb.ConnectionEvents{Events: []*pb.ConnectionEvent{start}}, active, b, 1, 2)
+	sent := b.snapshot(time.Now())
+	collect(&pb.ConnectionEvents{Events: []*pb.ConnectionEvent{update, update}}, active, b, 1, 3)
+	b.acknowledge(sent.Connections)
+	next := b.snapshot(time.Now())
+	if len(next.Connections) != 1 {
+		t.Fatalf("lost newer sample: %+v", next)
+	}
+	c := next.Connections[0]
+	if c.Upload != 10 || c.Download != 27 || c.ObservedAt != 3 || c.User != "alice" {
+		t.Fatalf("wrong counters: %+v", c)
+	}
+	b.acknowledge(next.Connections)
+	start.Connection.UplinkTotal = 10
+	start.Connection.DownlinkTotal = 27
+	collect(&pb.ConnectionEvents{Reset_: true, Events: []*pb.ConnectionEvent{start}}, active, b, 1, 4)
+	if b.size() != 0 {
+		t.Fatal("replayed snapshot queued")
+	}
+	closeEvent := &pb.ConnectionEvent{Id: "a", Type: pb.ConnectionEventType_CONNECTION_EVENT_CLOSED, ClosedAt: 5}
+	collect(&pb.ConnectionEvents{Events: []*pb.ConnectionEvent{closeEvent, update}}, active, b, 1, 6)
+	final := b.snapshot(time.Now()).Connections[0]
+	if final.ClosedAt != 5 || final.Download != 27 || len(active) != 0 {
+		t.Fatalf("wrong final sample: %+v", final)
+	}
+	start.Connection.Destination = "www.gstatic.com:443"
+	b.acknowledge([]wire.Connection{final})
+	collect(&pb.ConnectionEvents{Reset_: true, Events: []*pb.ConnectionEvent{start, update, closeEvent}}, active, b, 1, 7)
+	if b.size() != 0 {
+		t.Fatal("filtered traffic leaked into report")
 	}
 }

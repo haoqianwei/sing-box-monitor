@@ -42,6 +42,11 @@ type Connection struct {
 	Inbound     string `json:"inbound"`
 	Destination string `json:"destination"`
 	Domain      string `json:"domain,omitempty"`
+	User        string `json:"user,omitempty"`
+	Upload      int64  `json:"upload,omitempty"`
+	Download    int64  `json:"download,omitempty"`
+	ClosedAt    int64  `json:"closed_at,omitempty"`
+	ObservedAt  int64  `json:"observed_at,omitempty"`
 }
 
 type Uninstall struct {

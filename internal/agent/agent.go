@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,13 +40,10 @@ func Run(ctx context.Context, config wire.AgentConfig) error {
 	b := newBacklog()
 	var watchers sync.WaitGroup
 	watchers.Go(func() {
+		active := make(map[string]wire.Connection)
 		watch(ctx, "connections", native.Connections, func(frame *pb.ConnectionEvents) {
 			b.setConnected(true)
-			for _, event := range frame.GetEvents() {
-				if c, ok := connection(event, config.MonitorFrom); ok {
-					b.push(c)
-				}
-			}
+			collect(frame, active, b, config.MonitorFrom, time.Now().UnixMilli())
 		}, func() { b.setConnected(false) })
 	})
 	resetStatus := func() { b.setStatus(0, time.Time{}) }
@@ -73,6 +72,50 @@ func Run(ctx context.Context, config wire.AgentConfig) error {
 	return nil
 }
 
+// Updates contain only an ID and deltas. Rebuild cumulative counters from
+// each fresh snapshot so reconnects and HTTP retries remain idempotent.
+func collect(frame *pb.ConnectionEvents, active map[string]wire.Connection, b *backlog, monitorFrom, now int64) {
+	if frame.GetReset_() {
+		clear(active)
+	}
+	for _, event := range frame.GetEvents() {
+		id := event.GetId()
+		c, ok := active[id]
+		switch {
+		case event.GetType() == pb.ConnectionEventType_CONNECTION_EVENT_UPDATE:
+			if !ok || (event.UplinkDelta <= 0 && event.DownlinkDelta <= 0) {
+				continue
+			}
+			c.Upload += max(0, event.UplinkDelta)
+			c.Download += max(0, event.DownlinkDelta)
+		case event.GetType() == pb.ConnectionEventType_CONNECTION_EVENT_CLOSED && event.GetConnection() == nil:
+			if !ok {
+				continue
+			}
+			c.ClosedAt = event.GetClosedAt()
+		default:
+			c, ok = connection(event, monitorFrom)
+			if !ok {
+				if event.GetType() == pb.ConnectionEventType_CONNECTION_EVENT_CLOSED {
+					delete(active, id)
+				}
+				continue
+			}
+		}
+		if event.GetType() == pb.ConnectionEventType_CONNECTION_EVENT_CLOSED && c.ClosedAt <= 0 {
+			c.ClosedAt = now
+		}
+		c.ObservedAt = now
+		if c.ClosedAt > 0 {
+			c.ObservedAt = c.ClosedAt
+			delete(active, c.ID)
+		} else {
+			active[c.ID] = c
+		}
+		b.push(c)
+	}
+}
+
 func connection(event *pb.ConnectionEvent, monitorFrom int64) (wire.Connection, bool) {
 	switch event.GetType() {
 	case pb.ConnectionEventType_CONNECTION_EVENT_NEW, pb.ConnectionEventType_CONNECTION_EVENT_CLOSED:
@@ -92,11 +135,41 @@ func connection(event *pb.ConnectionEvent, monitorFrom int64) (wire.Connection, 
 		inbound = c.GetInbound()
 	}
 	ip := wire.NormalizeIP(c.GetSource())
-	if id == "" || len(id) > 100 || ip == "" || len(inbound) > 160 || len(c.GetDestination()) > 512 || len(c.GetDomain()) > 512 {
+	if id == "" || len(id) > 100 || ip == "" || len(c.GetUser()) > 512 || len(inbound) > 160 || len(c.GetDestination()) > 512 || len(c.GetDomain()) > 512 {
+		return wire.Connection{}, false
+	}
+	if isGenerate204(c.GetDomain(), c.GetDestination()) {
 		return wire.Connection{}, false
 	}
 	return wire.Connection{ID: id, StartedAt: c.GetCreatedAt(), SourceIP: ip, Inbound: inbound,
-		Destination: c.GetDestination(), Domain: c.GetDomain()}, true
+		Destination: c.GetDestination(), Domain: c.GetDomain(), User: c.GetUser(),
+		Upload: max(0, c.GetUplinkTotal()), Download: max(0, c.GetDownlinkTotal()), ClosedAt: max(0, event.GetClosedAt(), c.GetClosedAt())}, true
+}
+
+func isGenerate204(domain, destination string) bool {
+	_, port, _ := net.SplitHostPort(destination)
+	return isProbeTarget(destination, port) || (domain != "" && isProbeTarget(domain, port))
+}
+
+func isProbeTarget(target, port string) bool {
+	target = strings.ToLower(strings.TrimSpace(target))
+	target, _, _ = strings.Cut(target, "?")
+	target, _, _ = strings.Cut(target, "#")
+	target = strings.TrimPrefix(strings.TrimPrefix(target, "https://"), "http://")
+	host, path, _ := strings.Cut(target, "/")
+	switch strings.TrimSuffix(path, "/") {
+	case "generate204", "generate_204":
+		return true
+	}
+	// Connection events normally expose only a host, without the HTTP path.
+	if name, explicitPort, err := net.SplitHostPort(host); err == nil {
+		host, port = name, explicitPort
+	}
+	host = strings.TrimSuffix(host, ".")
+	label, _, _ := strings.Cut(host, ".")
+	return label == "generate204" || label == "generate_204" ||
+		(host == "www.gstatic.com" && port == "443") ||
+		host == "connectivitycheck.gstatic.com" || host == "connectivitycheck.google.com"
 }
 
 func watch[T any](ctx context.Context, name string, subscribe func(context.Context) (grpc.ServerStreamingClient[T], error),
@@ -152,7 +225,7 @@ func runReporter(ctx context.Context, b *backlog, post func(context.Context, wir
 		report := b.snapshot(time.Now())
 		code, err := post(ctx, report)
 		if err == nil && code == http.StatusNoContent {
-			b.acknowledge(len(report.Connections))
+			b.acknowledge(report.Connections)
 			lastSuccess = time.Now()
 			delay = reportInterval
 			continue

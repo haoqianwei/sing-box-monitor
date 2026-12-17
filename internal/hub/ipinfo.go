@@ -368,11 +368,11 @@ func (r *ipResolver) recordFailure(ip string, now time.Time) {
 	r.failed[ip] = now.Add(ipFailureCooldown)
 }
 
-func (r *ipResolver) applySources(rows []sourceRow) {
+func (r *ipResolver) applySources(rows []rankRow) {
 	nowMs := r.now().UnixMilli()
 	var toFetch []string
 	for i := range rows {
-		if loc, special := specialIPLocation(rows[i].IP); special {
+		if loc, special := specialIPLocation(rows[i].Label); special {
 			rows[i].Location = loc
 			rows[i].ISP = ""
 			rows[i].Pending = false
@@ -384,7 +384,7 @@ func (r *ipResolver) applySources(rows []sourceRow) {
 			nowMs-rows[i].Info.UpdatedAt >= ipInfoTTL.Milliseconds() ||
 			looksLikeStreetAddress(rows[i].Info.ISP)
 		if !hasInfo || stale {
-			toFetch = append(toFetch, rows[i].IP)
+			toFetch = append(toFetch, rows[i].Label)
 		}
 	}
 	if len(toFetch) > 0 {
@@ -392,7 +392,7 @@ func (r *ipResolver) applySources(rows []sourceRow) {
 	}
 	for i := range rows {
 		if rows[i].Location == "" && rows[i].ISP == "" {
-			rows[i].Pending = r.isPending(rows[i].IP)
+			rows[i].Pending = r.isPending(rows[i].Label)
 		}
 	}
 }

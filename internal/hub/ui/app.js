@@ -148,6 +148,13 @@
       const response = await fetch("/admin/status", {redirect: "error", signal: controller.signal});
       if (!response.ok) throw new Error("Status unavailable");
       const nodes = new Map((await response.json()).map((node) => [node.id, node]));
+      const metrics = document.querySelector("[data-selected-node]");
+      if (metrics) {
+        const selected = metrics.dataset.selectedNode;
+        const current = [...nodes.values()].filter(node => !selected || node.id === selected);
+        metrics.querySelector("[data-online]").textContent = current.filter(node => node.tone === "good").length;
+        metrics.querySelector("[data-active]").textContent = current.reduce((sum, node) => sum + (Number(node.active) || 0), 0);
+      }
       for (const element of list.querySelectorAll("[data-node]")) {
         const node = nodes.get(element.dataset.node);
         if (node) updateNode(element, node);

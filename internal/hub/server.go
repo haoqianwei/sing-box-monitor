@@ -55,7 +55,8 @@ type server struct {
 type page struct {
 	Title, CSRF, Message string
 	Nodes                []nodeView
-	Sources              []sourceRow
+	Overview             overview
+	Ranking              []rankRow
 	Connections          []connectionRow
 	Filter               filters
 	Range, View          string
@@ -155,9 +156,11 @@ func newServer(cfg Config) (*server, error) {
 		signingKey: key, salt: []byte(wire.Token(16))}
 	h.passwordHash = h.hashPassword(cfg.Password)
 	h.tmpl, err = template.New("pages").Funcs(template.FuncMap{
-		"date": isoDate,
+		"date": isoDate, "bytes": bytesText, "link": pageURL,
+		"sum":    func(a, b int64) int64 { return a + b },
+		"height": func(n, peak int64) float64 { return 100 * float64(n) / float64(max(1, peak)) },
 		"details": func(n, ip, span, target string) string {
-			return pageURL("connections", span, n, ip, target, 1)
+			return pageURL("connections", span, n, ip, "="+target, 1)
 		},
 	}).ParseFS(web, "ui/*.html")
 	if err != nil {
@@ -387,9 +390,13 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 		return
 	}
 	q := r.URL.Query()
-	span, duration := "24h", 24*time.Hour
-	if q.Get("range") == "7d" {
-		span, duration = "7d", historyWindow
+	now := time.Now()
+	span, since := "24h", now.Truncate(time.Hour).Add(-23*time.Hour).UnixMilli()
+	switch q.Get("range") {
+	case "7d":
+		span, since = "7d", midnight(now)-6*24*hourMS
+	case "today":
+		span, since = "today", midnight(now)
 	}
 	number, _ := strconv.Atoi(q.Get("page"))
 	ip := strings.TrimSpace(q.Get("ip"))
@@ -397,24 +404,46 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 		ip = normalized
 	}
 	f := filters{Node: strings.TrimSpace(q.Get("node")), IP: ip, Target: strings.TrimSpace(q.Get("target")),
-		Since: time.Now().Add(-duration).UnixMilli(), Page: min(100000, max(number, 1))}
+		Since: since, Page: min(100000, max(number, 1))}
 	p := page{Title: "连接监控", CSRF: csrf, Nodes: nodes, Filter: f, Range: span, View: "sources"}
+	switch v := q.Get("view"); v {
+	case "sources", "targets", "nodes", "users", "connections":
+		p.View = v
+	default:
+		if ip != "" || f.Target != "" {
+			p.View = "connections"
+		}
+	}
+	p.Overview, err = h.store.overview(r.Context(), f, now, span)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	for _, n := range nodes {
+		if f.Node != "" && n.ID != f.Node {
+			continue
+		}
+		if n.Tone == "good" {
+			p.Overview.Online++
+		}
+		a, _ := strconv.Atoi(n.Active)
+		p.Overview.Active += a
+	}
 	hasMore := false
-	if q.Get("view") == "connections" || f.IP != "" || f.Target != "" {
-		p.View = "connections"
+	if p.View == "connections" {
 		p.Connections, err = h.store.connections(r.Context(), f)
 		hasMore = len(p.Connections) > pageSize
 		if hasMore {
 			p.Connections = p.Connections[:pageSize]
 		}
 	} else {
-		p.Sources, err = h.store.sources(r.Context(), f)
-		hasMore = len(p.Sources) > pageSize
+		p.Ranking, err = h.store.ranking(r.Context(), f, p.View)
+		hasMore = len(p.Ranking) > rankSize
 		if hasMore {
-			p.Sources = p.Sources[:pageSize]
+			p.Ranking = p.Ranking[:rankSize]
 		}
-		if err == nil {
-			h.ipLookup.applySources(p.Sources)
+		if err == nil && p.View == "sources" {
+			h.ipLookup.applySources(p.Ranking)
 		}
 	}
 	if err != nil {
@@ -544,7 +573,11 @@ func (h *server) remove(w http.ResponseWriter, r *http.Request, _ string) {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, value any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	limit := int64(256 << 10)
+	if _, ok := value.(*wire.Report); ok {
+		limit = 3 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	if err := d.Decode(value); err == nil && errors.Is(d.Decode(&json.RawMessage{}), io.EOF) {
 		return true
@@ -588,7 +621,8 @@ func (h *server) report(w http.ResponseWriter, r *http.Request) {
 		c := &report.Connections[i]
 		c.SourceIP = wire.NormalizeIP(c.SourceIP)
 		if c.ID == "" || len(c.ID) > 100 || c.StartedAt <= 0 || c.SourceIP == "" ||
-			len(c.Inbound) > 160 || len(c.Destination) > 512 || len(c.Domain) > 512 {
+			c.Upload < 0 || c.Download < 0 || c.ClosedAt < 0 || c.ObservedAt < 0 ||
+			len(c.User) > 512 || len(c.Inbound) > 160 || len(c.Destination) > 512 || len(c.Domain) > 512 {
 			http.Error(w, "invalid connection", http.StatusBadRequest)
 			return
 		}

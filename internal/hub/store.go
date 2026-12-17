@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,9 @@ import (
 
 //go:embed schema.sql
 var schema string
+
+//go:embed traffic.sql
+var trafficSchema string
 
 var (
 	errRejected = errors.New("credential rejected")
@@ -58,12 +62,13 @@ type ipInfo struct {
 	UpdatedAt int64
 }
 
-type sourceRow struct {
-	NodeID, Node, IP string
-	Last, Count      int64
-	Info             ipInfo
-	Location, ISP    string
-	Pending          bool
+type rankRow struct {
+	Label, Nodes                          string
+	First, Last, Count, Sources, Measured int64
+	Upload, Download                      int64
+	Info                                  ipInfo
+	Location, ISP                         string
+	Pending                               bool
 }
 
 type connectionRow struct {
@@ -115,7 +120,7 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("database schema %d is newer than this program", version)
 	}
 	if version < 2 {
@@ -123,6 +128,11 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 		if _, err := tx.Exec("PRAGMA user_version=2"); err != nil {
+			return err
+		}
+	}
+	if version < 3 {
+		if _, err := tx.Exec(trafficSchema); err != nil {
 			return err
 		}
 	}
@@ -201,21 +211,12 @@ func (s *store) report(ctx context.Context, token string, report wire.Report, no
 	if err != nil {
 		return err
 	}
-	if len(report.Connections) > 0 {
-		put, err := tx.PrepareContext(ctx, `
-			INSERT INTO connections (node_id, connection_id, started_at, source_ip, inbound, destination, domain)
-			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(node_id, connection_id, started_at) DO NOTHING`)
-		if err != nil {
-			return err
+	for _, c := range report.Connections {
+		if c.StartedAt < monitorFrom {
+			continue
 		}
-		defer put.Close()
-		oldest := max(monitorFrom, now.Add(-historyWindow).UnixMilli())
-		for _, c := range report.Connections {
-			if c.StartedAt >= oldest {
-				if _, err := put.ExecContext(ctx, id, c.ID, c.StartedAt, c.SourceIP, c.Inbound, c.Destination, c.Domain); err != nil {
-					return err
-				}
-			}
+		if err := saveConnection(ctx, tx, id, c, now); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
@@ -312,53 +313,45 @@ func (s *store) nodes(ctx context.Context) ([]node, error) {
 }
 
 const pageSize = 50
-const filterSQL = ` FROM connections c JOIN nodes n ON n.id = c.node_id
-	WHERE c.started_at >= ? AND (? = '' OR c.node_id = ?)
-	AND (? = '' OR c.source_ip = ?)
-	AND (? = '' OR instr(lower(c.destination), lower(?)) > 0 OR instr(lower(c.domain), lower(?)) > 0) `
 
-func (f filters) args() []any {
-	return []any{f.Since, f.Node, f.Node, f.IP, f.IP, f.Target, f.Target, f.Target, pageSize + 1, (f.Page - 1) * pageSize}
-}
-
-func (s *store) sources(ctx context.Context, f filters) ([]sourceRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.node_id, s.name, s.source_ip, s.last_at, s.cnt,
-		COALESCE(i.country, ''), COALESCE(i.region, ''), COALESCE(i.city, ''),
-		COALESCE(i.isp, ''), COALESCE(i.asn, 0), COALESCE(i.updated_at, 0)
-		FROM (SELECT c.node_id, n.name, c.source_ip, max(c.started_at) AS last_at, count(*) AS cnt`+filterSQL+
-		`GROUP BY c.node_id, c.source_ip ORDER BY max(c.started_at) DESC, c.node_id, c.source_ip LIMIT ? OFFSET ?) s
-		LEFT JOIN ip_info i ON i.ip = s.source_ip
-		ORDER BY s.last_at DESC, s.node_id, s.source_ip`, f.args()...)
-	if err != nil {
-		return nil, err
+// Keep the high-water marks and their hourly increments in one transaction.
+// Retries, stale snapshots and terminal events can all overlap.
+func saveConnection(ctx context.Context, tx *sql.Tx, node string, c wire.Connection, now time.Time) error {
+	at := min(now.UnixMilli(), c.ObservedAt)
+	if max(c.StartedAt, at) < now.Add(-historyWindow).UnixMilli() {
+		return nil
 	}
-	defer rows.Close()
-	var result []sourceRow
-	for rows.Next() {
-		var r sourceRow
-		if err := rows.Scan(&r.NodeID, &r.Node, &r.IP, &r.Last, &r.Count,
-			&r.Info.Country, &r.Info.Region, &r.Info.City, &r.Info.ISP, &r.Info.ASN, &r.Info.UpdatedAt); err != nil {
-			return nil, err
-		}
-		result = append(result, r)
+	host := c.Domain
+	if host == "" {
+		host = c.Destination
 	}
-	return result, rows.Err()
-}
-
-func (s *store) connections(ctx context.Context, f filters) ([]connectionRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT n.name, c.started_at, c.source_ip, c.inbound, c.destination, c.domain`+filterSQL+
-		`ORDER BY c.started_at DESC, c.node_id, c.connection_id LIMIT ? OFFSET ?`, f.args()...)
-	if err != nil {
-		return nil, err
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
 	}
-	defer rows.Close()
-	var result []connectionRow
-	for rows.Next() {
-		var r connectionRow
-		if err := rows.Scan(&r.Node, &r.StartedAt, &r.SourceIP, &r.Inbound, &r.Destination, &r.Domain); err != nil {
-			return nil, err
-		}
-		result = append(result, r)
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	var up, down int64
+	err := tx.QueryRowContext(ctx, `SELECT upload,download FROM connections
+ WHERE node_id=? AND connection_id=? AND started_at=?`, node, c.ID, c.StartedAt).Scan(&up, &down)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
-	return result, rows.Err()
+	_, err = tx.ExecContext(ctx, `INSERT INTO connections
+ (node_id,connection_id,started_at,source_ip,inbound,destination,domain,username,upload,download,closed_at,observed_at,host)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(node_id,connection_id,started_at) DO UPDATE SET
+ upload=max(upload,excluded.upload),download=max(download,excluded.download),
+ closed_at=max(closed_at,excluded.closed_at),observed_at=max(observed_at,excluded.observed_at),
+ username=coalesce(nullif(excluded.username,''),username),host=excluded.host
+ WHERE excluded.upload>upload OR excluded.download>download OR excluded.closed_at>closed_at
+ OR (observed_at=0 AND excluded.observed_at>0)`,
+		node, c.ID, c.StartedAt, c.SourceIP, c.Inbound, c.Destination, c.Domain, c.User, c.Upload, c.Download, c.ClosedAt, at, host)
+	if err != nil || (c.Upload <= up && c.Download <= down) {
+		return err
+	}
+	hour := time.UnixMilli(max(at, c.StartedAt)).Truncate(time.Hour).UnixMilli()
+	_, err = tx.ExecContext(ctx, `INSERT INTO traffic VALUES(?,?,?,?,?,?)
+ ON CONFLICT(node_id,connection_id,started_at,hour) DO UPDATE SET
+ upload=upload+excluded.upload,download=download+excluded.download`,
+		node, c.ID, c.StartedAt, hour, max(0, c.Upload-up), max(0, c.Download-down))
+	return err
 }

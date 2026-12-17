@@ -74,7 +74,8 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 	active := 2
 	report := wire.Report{StreamOK: true, Active: &active, Connections: []wire.Connection{
 		{ID: "test-connection", SourceIP: "[2001:db8::1]:30600", StartedAt: now.UnixMilli(),
-			Inbound: "vless", Destination: "203.0.113.42:443", Domain: "target.example"},
+			Inbound: "vless", Destination: "203.0.113.42:443", Domain: "target.example",
+			User: "alice", ObservedAt: now.UnixMilli(), Download: 2048, Upload: 1024},
 		{ID: "previous-enrollment", SourceIP: "198.51.100.20", StartedAt: now.Add(-2 * time.Minute).UnixMilli()},
 	}}
 	for range 2 {
@@ -91,6 +92,13 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 	summary := responseBody(t, res, err, http.StatusOK)
 	if strings.Contains(summary, "198.51.100.20") || !strings.Contains(summary, "2001:db8::1") {
 		t.Fatal("summary does not respect the enrollment boundary")
+	}
+	for view, term := range map[string]string{"sources": "2001:db8::1", "targets": "target=%3Dtarget.example", "users": "alice", "nodes": "test-node", "connections": "203.0.113.42:443"} {
+		res, err = browser.Get(ts.URL + "/?ip=2001:db8::1&view=" + view)
+		body := responseBody(t, res, err, http.StatusOK)
+		if !strings.Contains(body, term) || !strings.Contains(body, "3.0 KB") || !strings.Contains(body, "</html>") {
+			t.Errorf("incomplete %s dashboard or duplicate traffic", view)
+		}
 	}
 	var distinctConnections int
 	if err := h.store.db.QueryRow("SELECT count(*) FROM connections").Scan(&distinctConnections); err != nil || distinctConnections != 1 {
