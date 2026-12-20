@@ -396,12 +396,12 @@ func (h *server) dashboard(w http.ResponseWriter, r *http.Request, csrf string) 
 	}
 	q := r.URL.Query()
 	now := time.Now()
-	span, since := "24h", now.Truncate(time.Hour).Add(-23*time.Hour).UnixMilli()
+	span, since := "today", midnight(now)
 	switch q.Get("range") {
 	case "7d":
 		span, since = "7d", midnight(now)-6*24*hourMS
-	case "today":
-		span, since = "today", midnight(now)
+	case "24h":
+		span, since = "24h", now.Truncate(time.Hour).Add(-23*time.Hour).UnixMilli()
 	}
 	number, _ := strconv.Atoi(q.Get("page"))
 	ip := strings.TrimSpace(q.Get("ip"))

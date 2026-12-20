@@ -169,6 +169,7 @@ func isProbeTarget(target, port string) bool {
 	label, _, _ := strings.Cut(host, ".")
 	return label == "generate204" || label == "generate_204" ||
 		(host == "www.gstatic.com" && port == "443") ||
+		host == "cp.cloudflare.com" ||
 		host == "connectivitycheck.gstatic.com" || host == "connectivitycheck.google.com"
 }
 

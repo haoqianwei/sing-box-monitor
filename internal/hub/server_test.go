@@ -20,6 +20,21 @@ import (
 	"github.com/haoqianwei/sing-box-monitor/internal/wire"
 )
 
+func TestDashboardRange(t *testing.T) {
+	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://localhost:8080", Password: "test-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.store.db.Close()
+	for path, label := range map[string]string{"/": "今天", "/?range=24h": "近 24 小时"} {
+		w := httptest.NewRecorder()
+		h.dashboard(w, httptest.NewRequest("GET", path, nil), "")
+		if !strings.Contains(w.Body.String(), `aria-current="page">`+label+`</a>`) {
+			t.Errorf("%s should select %s", path, label)
+		}
+	}
+}
+
 func TestFavicon(t *testing.T) {
 	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://localhost:8080", Password: "test-admin-password"})
 	if err != nil {

@@ -27,6 +27,11 @@ func TestConnectionFiltersGenerate204(t *testing.T) {
 		domain, destination string
 		keep                bool
 	}{
+		{"cp.cloudflare.com", "192.0.2.2:443", false},
+		{"", "CP.Cloudflare.Com.:80", false},
+		{"", "https://cp.cloudflare.com/", false},
+		{"", "cp.cloudflare.com.example.org:443", true},
+		{"", "www.cloudflare.com:443", true},
 		{"connectivitycheck.gstatic.com", "192.0.2.2:443", false},
 		{"", "ConnectivityCheck.Google.Com.:80", false},
 		{"generate204.example.com", "", false},
