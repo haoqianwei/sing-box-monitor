@@ -322,14 +322,14 @@ th:last-child, td:last-child { padding-right: 19px; }
   .shell tbody tr:nth-child(even) { background: #f9fbfd; }
   .shell tbody tr td, .shell tbody tr td:first-child { position: static; min-width: 0; max-width: none; background: transparent; border: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
   .shell td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font: 12px/1.5 system-ui, sans-serif; }
-  .shell .ranking tr { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .shell .ranking tr { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 60px; column-gap: 10px; }
   .ranking td:first-child, .ranking td:nth-child(2) { font-weight: 650; }
   .ranking td:nth-child(2) { text-align: right; }
   .ranking td[colspan] { grid-column: 2 / -1; }
-  .ranking td:nth-child(3) { text-align: right; }
+  .ranking td:nth-child(3):not([data-label]) { text-align: right; }
+  .ranking meter { width: 100%; }
   .ranking td[data-label="下载 / 上传"] { grid-column: 1 / 2; }
-  .ranking td.ip-info-cell, .ranking td[data-label="来源 IP 数"] { grid-column: 2 / 4; }
-  .ranking td[data-label="连接数"] { grid-column: 2 / 4; }
+  .ranking td.ip-info-cell, .ranking td[data-label="来源 IP 数"], .ranking td[data-label="连接数"] { grid-column: 2 / 4; }
   .ranking td.time-cell { grid-column: 1 / -1; }
   .ranking td.time-cell br { display: none; }
   .ranking td.time-cell small { display: inline-block; margin-left: 8px; }
