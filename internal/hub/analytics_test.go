@@ -91,3 +91,49 @@ func TestHourlyTrafficAndRankings(t *testing.T) {
 		t.Fatalf("expired traffic: %d %v", count, err)
 	}
 }
+
+func TestPruneKeepsLongConnectionCounters(t *testing.T) {
+	ctx := t.Context()
+	s, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	now := time.Date(2026, 12, 22, 13, 30, 0, 0, zone)
+	start := now.Add(-historyWindow - 2*time.Hour)
+	n, ticket, err := s.addNode(ctx, "long", start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.enroll(ctx, wire.Enrollment{NodeID: n.ID, Ticket: ticket, AgentToken: "test", MonitorFrom: start.UnixMilli()}, start); err != nil {
+		t.Fatal(err)
+	}
+	c := wire.Connection{ID: "long", StartedAt: start.UnixMilli(), SourceIP: "192.0.2.4"}
+	send := func(at time.Time, upload int64) {
+		t.Helper()
+		c.Upload, c.ObservedAt = upload, at.UnixMilli()
+		if err := s.report(ctx, "test", wire.Report{Connections: []wire.Connection{c}}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int64) {
+		t.Helper()
+		var total int64
+		if err := s.db.QueryRow("SELECT coalesce(sum(upload),0) FROM traffic").Scan(&total); err != nil || total != want {
+			t.Fatalf("retained upload = %d, want %d: %v", total, want, err)
+		}
+	}
+	send(start, 1000)
+	send(now.Add(-time.Minute), 1100)
+	if err := s.prune(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	check(100)
+	send(now, 1110)
+	send(now, 1110)
+	check(110)
+	if err := s.prune(ctx, now.Add(historyWindow+time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+}

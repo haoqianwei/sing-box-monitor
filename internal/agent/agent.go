@@ -134,16 +134,13 @@ func connection(event *pb.ConnectionEvent, monitorFrom int64) (wire.Connection, 
 	if inbound == "" {
 		inbound = c.GetInbound()
 	}
-	ip := wire.NormalizeIP(c.GetSource())
-	if id == "" || len(id) > 100 || ip == "" || len(c.GetUser()) > 512 || len(inbound) > 160 || len(c.GetDestination()) > 512 || len(c.GetDomain()) > 512 {
-		return wire.Connection{}, false
-	}
-	if isGenerate204(c.GetDomain(), c.GetDestination()) {
-		return wire.Connection{}, false
-	}
-	return wire.Connection{ID: id, StartedAt: c.GetCreatedAt(), SourceIP: ip, Inbound: inbound,
+	conn := wire.Connection{ID: id, StartedAt: c.GetCreatedAt(), SourceIP: c.GetSource(), Inbound: inbound,
 		Destination: c.GetDestination(), Domain: c.GetDomain(), User: c.GetUser(),
-		Upload: max(0, c.GetUplinkTotal()), Download: max(0, c.GetDownlinkTotal()), ClosedAt: max(0, event.GetClosedAt(), c.GetClosedAt())}, true
+		Upload: max(0, c.GetUplinkTotal()), Download: max(0, c.GetDownlinkTotal()), ClosedAt: max(0, event.GetClosedAt(), c.GetClosedAt())}
+	if !conn.NormalizeAndValidate() || isGenerate204(conn.Domain, conn.Destination) {
+		return wire.Connection{}, false
+	}
+	return conn, true
 }
 
 func isGenerate204(domain, destination string) bool {

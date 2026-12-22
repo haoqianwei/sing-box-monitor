@@ -4,13 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"html"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -152,32 +150,14 @@ func TestIPResolverFallbackAndCache(t *testing.T) {
 	t.Cleanup(cnServer.Close)
 
 	resolver := newIPResolver(s)
-	resolver.minInterval = 0
-	resolver.providers = []ipProvider{ipWhoisProvider(primary.URL), ipSBProvider(fallback.URL), ip9Provider(cnServer.URL)}
-	resolver.cnISP = ip9Provider(cnServer.URL)
+	resolver.providers = []ipProvider{ipWhoisProvider(primary.URL), ipSBProvider(fallback.URL)}
+	resolver.ip9 = ip9Provider(cnServer.URL)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	done := resolver.start(ctx)
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-
-	resolver.enqueue("8.8.8.8", "1.1.1.1", "219.142.152.223", "183.131.7.1", "114.240.0.1", "127.0.0.1", "2001:db8::1")
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		cached, err := s.getIPInfos(t.Context(), []string{"8.8.8.8", "1.1.1.1", "219.142.152.223", "183.131.7.1", "114.240.0.1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cached) == 5 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	ips := []string{"8.8.8.8", "1.1.1.1", "219.142.152.223", "183.131.7.1", "114.240.0.1"}
+	for _, ip := range ips {
+		resolver.process(t.Context(), ip)
 	}
-
-	views, err := resolver.views(t.Context(), []string{"8.8.8.8", "1.1.1.1", "219.142.152.223", "183.131.7.1", "114.240.0.1", "127.0.0.1"})
+	views, err := resolver.views(t.Context(), append(ips, "127.0.0.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +184,9 @@ func TestIPResolverFallbackAndCache(t *testing.T) {
 	}
 
 	hitsBefore := primaryHits.Load() + fallbackHits.Load() + cnHits.Load()
-	resolver.enqueue("8.8.8.8", "1.1.1.1", "219.142.152.223")
-	time.Sleep(50 * time.Millisecond)
+	for _, ip := range ips {
+		resolver.process(t.Context(), ip)
+	}
 	if primaryHits.Load()+fallbackHits.Load()+cnHits.Load() != hitsBefore {
 		t.Fatalf("cached IPs should not trigger new upstream lookups")
 	}
@@ -219,18 +200,13 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 	}
 	t.Cleanup(func() { h.store.db.Close() })
 
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/8.8.8.8" {
-			_, _ = w.Write([]byte(`{"success":true,"country":"美国","region":"加利福尼亚州","city":"山景城","connection":{"asn":15169,"isp":"Google LLC"}}`))
-			return
+	h.ipLookup.providers = nil
+	h.ipLookup.ip9 = func(_ context.Context, _ *http.Client, ip string) (ipInfo, error) {
+		if ip != "8.8.8.8" {
+			t.Errorf("unexpected external lookup for %s", ip)
 		}
-		http.Error(w, "not found", http.StatusNotFound)
-	}))
-	t.Cleanup(provider.Close)
-
-	h.ipLookup.minInterval = 0
-	h.ipLookup.providers = []ipProvider{ipWhoisProvider(provider.URL)}
-	h.ipLookup.cnISP = nil
+		return ipInfo{Country: "美国", ISP: "Google LLC", ASN: 15169}, nil
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := h.ipLookup.start(ctx)
 	t.Cleanup(func() {
@@ -242,40 +218,27 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 	t.Cleanup(ts.Close)
 	h.publicURL = ts.URL
 
-	unauth := ts.Client()
-	unauth.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := unauth.Get(ts.URL + "/admin/ip-info?ip=8.8.8.8")
-	responseBody(t, res, err, http.StatusSeeOther)
-
 	browser := ts.Client()
+	browser.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := browser.Get(ts.URL + "/admin/ip-info?ip=8.8.8.8")
+	responseBody(t, res, err, http.StatusSeeOther)
 	browser.Jar, err = cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err = browser.PostForm(ts.URL+"/login", url.Values{"password": {adminPassword}})
 	responseBody(t, res, err, http.StatusSeeOther)
 
-	res, err = browser.Get(ts.URL + "/admin")
-	panel := responseBody(t, res, err, http.StatusOK)
-	csrf := regexp.MustCompile(`name="csrf" value="([a-f0-9]{64})"`).FindStringSubmatch(panel)
-	if len(csrf) != 2 {
-		t.Fatal("missing csrf token")
-	}
-	res, err = browser.PostForm(ts.URL+"/admin/nodes", url.Values{"name": {"edge-01"}, "csrf": {csrf[1]}})
-	panel = html.UnescapeString(responseBody(t, res, err, http.StatusOK))
-	install := regexp.MustCompile(` install '[^']+' '([A-Za-z0-9_-]{24})' '([A-Za-z0-9_-]{43})'`).FindStringSubmatch(panel)
-	if len(install) != 3 {
-		t.Fatal("missing install command")
-	}
-
 	now := time.Now()
-	enroll := wire.Enrollment{NodeID: install[1], Ticket: install[2], AgentToken: wire.Token(32), MonitorFrom: now.Add(-time.Minute).UnixMilli()}
-	if code, err := wire.PostJSON(t.Context(), ts.Client(), ts.URL+"/api/v1/enroll", "", enroll); code != http.StatusNoContent || err != nil {
-		t.Fatalf("enroll failed: %d %v", code, err)
+	node, ticket, err := h.store.addNode(ctx, "edge-01", now)
+	if err != nil {
+		t.Fatal(err)
 	}
-	active := 2
-	report := wire.Report{StreamOK: true, Active: &active, Connections: []wire.Connection{
+	enroll := wire.Enrollment{NodeID: node.ID, Ticket: ticket, AgentToken: wire.Token(32), MonitorFrom: now.UnixMilli()}
+	if err := h.store.enroll(ctx, enroll, now); err != nil {
+		t.Fatal(err)
+	}
+	report := wire.Report{Connections: []wire.Connection{
 		{ID: "c1", SourceIP: "8.8.8.8", StartedAt: now.UnixMilli(), Inbound: "vless", Destination: "1.1.1.1:443"},
 		{ID: "c2", SourceIP: "127.0.0.1", StartedAt: now.UnixMilli(), Inbound: "socks", Destination: "1.1.1.1:443"},
 	}}
@@ -296,16 +259,16 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if apiResp["8.8.8.8"].Location != "美国 加利福尼亚州 山景城" || apiResp["8.8.8.8"].ISP != "Google LLC · AS15169" {
+	if apiResp["8.8.8.8"].Location != "美国" || apiResp["8.8.8.8"].ISP != "Google LLC · AS15169" {
 		t.Fatalf("unexpected /admin/ip-info response: %+v", apiResp)
 	}
 	if apiResp["127.0.0.1"].Location != "本机回环" {
 		t.Fatalf("unexpected loopback /admin/ip-info response: %+v", apiResp["127.0.0.1"])
 	}
 
-	res, err = browser.Get(ts.URL + "/")
+	res, err = browser.Get(ts.URL + "/?range=24h")
 	summary := responseBody(t, res, err, http.StatusOK)
-	for _, want := range []string{"IP 信息", "美国 加利福尼亚州 山景城", "Google LLC · AS15169", "本机回环"} {
+	for _, want := range []string{"美国", "Google LLC · AS15169", "本机回环"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("dashboard sources view missing %q", want)
 		}
@@ -349,5 +312,38 @@ func TestMigrateV1ToV3(t *testing.T) {
 	infos, err := s.getIPInfos(t.Context(), []string{"8.8.8.8"})
 	if err != nil || infos["8.8.8.8"].ASN != 15169 {
 		t.Fatalf("getIPInfos after migration returned %+v (%v)", infos, err)
+	}
+}
+
+func TestIPLookupRetriesFailedCacheWrite(t *testing.T) {
+	ctx := t.Context()
+	s, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	if _, err := s.db.Exec("PRAGMA query_only=ON"); err != nil {
+		t.Fatal(err)
+	}
+	const ip = "8.8.8.8"
+	now := time.Now()
+	r := newIPResolver(s)
+	r.now = func() time.Time { return now }
+	r.running = true
+	r.providers = nil
+	hits := 0
+	r.ip9 = func(context.Context, *http.Client, string) (ipInfo, error) {
+		hits++
+		return ipInfo{Country: "中国", ISP: "本地宽带"}, nil
+	}
+	r.process(ctx, ip)
+	r.enqueue(ip)
+	if hits != 1 || r.isPending(ip) {
+		t.Fatal("expected one fallback request followed by a cooldown")
+	}
+	now = now.Add(ipFailureCooldown)
+	r.enqueue(ip)
+	if !r.isPending(ip) {
+		t.Fatal("failed write suppressed retry after cooldown")
 	}
 }

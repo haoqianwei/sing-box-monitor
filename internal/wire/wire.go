@@ -49,6 +49,14 @@ type Connection struct {
 	ObservedAt  int64  `json:"observed_at,omitempty"`
 }
 
+// NormalizeAndValidate canonicalizes the source endpoint and checks report fields.
+func (c *Connection) NormalizeAndValidate() bool {
+	c.SourceIP = NormalizeIP(c.SourceIP)
+	return c.ID != "" && len(c.ID) <= 100 && c.StartedAt > 0 && c.SourceIP != "" &&
+		c.Upload >= 0 && c.Download >= 0 && c.ClosedAt >= 0 && c.ObservedAt >= 0 &&
+		len(c.User) <= 512 && len(c.Inbound) <= 160 && len(c.Destination) <= 512 && len(c.Domain) <= 512
+}
+
 type Uninstall struct {
 	NodeID     string `json:"node_id"`
 	Ticket     string `json:"ticket"`

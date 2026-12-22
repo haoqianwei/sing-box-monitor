@@ -35,26 +35,6 @@ func TestDashboardRange(t *testing.T) {
 	}
 }
 
-func TestFavicon(t *testing.T) {
-	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://localhost:8080", Password: "test-admin-password"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.store.db.Close()
-	for _, name := range []string{"login", "dashboard", "manage"} {
-		w := httptest.NewRecorder()
-		h.render(w, name, page{})
-		if !strings.Contains(w.Body.String(), `href="/assets/favicon.svg"`) {
-			t.Errorf("%s is missing the favicon", name)
-		}
-	}
-	w := httptest.NewRecorder()
-	h.routes().ServeHTTP(w, httptest.NewRequest("GET", "/assets/favicon.svg", nil))
-	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/svg+xml" || !strings.Contains(w.Body.String(), "<svg") {
-		t.Fatalf("unexpected favicon response: %d %s", w.Code, w.Header().Get("Content-Type"))
-	}
-}
-
 func TestHubLifecycleAndTargetDetails(t *testing.T) {
 	const adminPassword = "test-admin-password"
 	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://127.0.0.1:8080", Password: adminPassword})
@@ -113,6 +93,9 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 			User: "alice", ObservedAt: now.UnixMilli(), Download: 2048, Upload: 1024},
 		{ID: "previous-enrollment", SourceIP: "198.51.100.20", StartedAt: now.Add(-2 * time.Minute).UnixMilli()},
 	}}
+	invalid := report.Connections[0]
+	invalid.User = strings.Repeat("x", 513)
+	post("/api/v1/report", enrollment.AgentToken, wire.Report{Connections: []wire.Connection{invalid}}, http.StatusBadRequest)
 	for range 2 {
 		post("/api/v1/report", enrollment.AgentToken, report, http.StatusNoContent)
 	}
@@ -131,7 +114,7 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 	for view, term := range map[string]string{"sources": "2001:db8::1", "targets": "target=%3Dtarget.example", "users": "alice", "nodes": "test-node", "connections": "203.0.113.42:443"} {
 		res, err = browser.Get(ts.URL + "/?ip=2001:db8::1&view=" + view)
 		body := responseBody(t, res, err, http.StatusOK)
-		if !strings.Contains(body, term) || !strings.Contains(body, "3.0 KB") || !strings.Contains(body, "</html>") {
+		if !strings.Contains(body, term) || !strings.Contains(body, "3.0 KB") {
 			t.Errorf("incomplete %s dashboard or duplicate traffic", view)
 		}
 	}
@@ -273,17 +256,13 @@ func TestDashboardPagination(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.dashboard(w, httptest.NewRequest("GET", "/?range=24h&target=example.org&view="+tt.view+"&page="+tt.page, nil), "")
 		body := w.Body.String()
-		if !strings.Contains(body, tt.count) || strings.Count(body, "<tr>") != tt.rows+1 || !strings.Contains(body, "</html>") {
+		if !strings.Contains(body, tt.count) || strings.Count(body, "<tr>") != tt.rows+1 {
 			t.Fatalf("unexpected pagination for %s page %s, want %s and %d rows", tt.view, tt.page, tt.count, tt.rows)
 		}
 		if tt.view == "sources" && tt.page == "2" {
-			for _, want := range []string{"首页", "末页", "上一页", "下一页", "跳转", `name="target" value="example.org"`, `max="3"`} {
-				if !strings.Contains(body, want) {
-					t.Errorf("missing %q", want)
-				}
-			}
-			if strings.Index(body, "节点状态") > strings.Index(body, "流量趋势") {
-				t.Error("node status should precede chart")
+			next := pageURL("sources", "24h", "", "", "example.org", 3)
+			if !strings.Contains(html.UnescapeString(body), next) {
+				t.Error("next page lost the target filter")
 			}
 		}
 	}

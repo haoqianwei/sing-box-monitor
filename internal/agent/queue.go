@@ -90,7 +90,7 @@ func (b *backlog) snapshot(now time.Time) wire.Report {
 	for _, k := range b.pending[:min(wire.BatchSize, len(b.pending))] {
 		report.Connections = append(report.Connections, b.latest[k])
 	}
-	if !b.statusAt.IsZero() && now.Sub(b.statusAt) < 15*time.Second {
+	if !b.statusAt.IsZero() && now.Sub(b.statusAt) < heartbeatInterval {
 		active := b.active
 		report.Active = &active
 		report.StreamOK = b.connected

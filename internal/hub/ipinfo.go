@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -161,7 +162,6 @@ var (
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 		netip.MustParsePrefix("240.0.0.0/4"),
-		netip.MustParsePrefix("255.255.255.255/32"),
 		netip.MustParsePrefix("100::/64"),
 		netip.MustParsePrefix("2001:db8::/32"),
 	}
@@ -179,7 +179,7 @@ type ipResolver struct {
 	store       *store
 	client      *http.Client
 	providers   []ipProvider
-	cnISP       ipProvider
+	ip9         ipProvider
 	queue       chan string
 	minInterval time.Duration
 	now         func() time.Time
@@ -192,12 +192,11 @@ type ipResolver struct {
 }
 
 func newIPResolver(s *store) *ipResolver {
-	ip9 := ip9Provider("https://ip9.com.cn/get")
 	return &ipResolver{
 		store:       s,
 		client:      &http.Client{Timeout: 5 * time.Second},
-		providers:   []ipProvider{ipWhoisProvider("https://ipwho.is"), ipSBProvider("https://api.ip.sb/geoip"), ip9},
-		cnISP:       ip9,
+		providers:   []ipProvider{ipWhoisProvider("https://ipwho.is"), ipSBProvider("https://api.ip.sb/geoip")},
+		ip9:         ip9Provider("https://ip9.com.cn/get"),
 		queue:       make(chan string, ipQueueSize),
 		minInterval: ipLookupInterval,
 		now:         time.Now,
@@ -256,15 +255,7 @@ func (r *ipResolver) enqueue(ips ...string) {
 			r.mu.Unlock()
 			return
 		}
-		if _, busy := r.inflight[ip]; busy {
-			r.mu.Unlock()
-			continue
-		}
-		if freshUntil, ok := r.fresh[ip]; ok && now.Before(freshUntil) {
-			r.mu.Unlock()
-			continue
-		}
-		if retryAt, bad := r.failed[ip]; bad && now.Before(retryAt) {
+		if _, busy := r.inflight[ip]; busy || now.Before(r.fresh[ip]) || now.Before(r.failed[ip]) {
 			r.mu.Unlock()
 			continue
 		}
@@ -298,74 +289,73 @@ func (r *ipResolver) process(ctx context.Context, ip string) bool {
 		if existing, ok := cached[ip]; ok && !existing.empty() && !looksLikeStreetAddress(existing.ISP) {
 			expiresAt := time.UnixMilli(existing.UpdatedAt).Add(ipInfoTTL)
 			if r.now().Before(expiresAt) {
-				r.recordFresh(ip, expiresAt)
+				r.remember(r.fresh, ip, expiresAt)
 				return false
 			}
 		}
 	}
-	var lastErr error
-	for _, provider := range r.providers {
-		if ctx.Err() != nil {
-			return false
-		}
-		info, err := provider(ctx, r.client, ip)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		info = sanitizeIPInfo(info)
-		if info.empty() {
-			lastErr = errors.New("empty ip info response")
-			continue
-		}
-		info = r.refineChineseISP(ctx, ip, info)
+	info, err := r.lookup(ctx, ip)
+	if err == nil {
 		now := r.now()
 		info.UpdatedAt = now.UnixMilli()
-		if err := r.store.saveIPInfo(ctx, ip, info); err != nil && ctx.Err() == nil {
+		if err = r.store.saveIPInfo(ctx, ip, info); err == nil {
+			r.remember(r.fresh, ip, now.Add(ipInfoTTL))
+			return true
+		}
+		if ctx.Err() == nil {
 			slog.Error("save ip info", "ip", ip, "error", err)
 		}
-		r.recordFresh(ip, now.Add(ipInfoTTL))
-		return true
+	} else if ctx.Err() == nil {
+		slog.Debug("ip lookup failed", "ip", ip, "error", err)
 	}
 	if ctx.Err() == nil {
-		r.recordFailure(ip, r.now())
-		slog.Debug("ip lookup failed", "ip", ip, "error", lastErr)
+		r.remember(r.failed, ip, r.now().Add(ipFailureCooldown))
 	}
 	return true
 }
 
-func (r *ipResolver) recordFresh(ip string, until time.Time) {
-	now := r.now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.failed, ip)
-	if len(r.fresh) >= ipMaxMemCache {
-		for k, exp := range r.fresh {
-			if !now.Before(exp) {
-				delete(r.fresh, k)
+// ip9 serves as either the final fallback or an ISP supplement, never both.
+func (r *ipResolver) lookup(ctx context.Context, ip string) (ipInfo, error) {
+	for _, provider := range r.providers {
+		if err := ctx.Err(); err != nil {
+			return ipInfo{}, err
+		}
+		info, err := provider(ctx, r.client, ip)
+		info = sanitizeIPInfo(info)
+		if err != nil || info.empty() {
+			continue
+		}
+		if isChinaMainland(info.Country) && ctx.Err() == nil {
+			if name, ok := normalizeISP(info.ASN, info.ISP); ok {
+				info.ISP = name
+			} else if cn, err := r.ip9(ctx, r.client, ip); err == nil && cn.ISP != "" {
+				info.ISP = cn.ISP
 			}
 		}
-		if len(r.fresh) >= ipMaxMemCache {
-			clear(r.fresh)
-		}
+		return info, nil
 	}
-	r.fresh[ip] = until
+	if err := ctx.Err(); err != nil {
+		return ipInfo{}, err
+	}
+	info, err := r.ip9(ctx, r.client, ip)
+	info = sanitizeIPInfo(info)
+	if err == nil && info.empty() {
+		err = errors.New("empty ip info response")
+	}
+	return info, err
 }
 
-func (r *ipResolver) recordFailure(ip string, now time.Time) {
+func (r *ipResolver) remember(cache map[string]time.Time, ip string, until time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.failed) >= ipMaxMemCache {
-		for k, until := range r.failed {
-			if !now.Before(until) {
-				delete(r.failed, k)
-			}
-		}
-		if len(r.failed) >= ipMaxMemCache {
-			clear(r.failed)
+	if len(cache) >= ipMaxMemCache {
+		now := r.now()
+		maps.DeleteFunc(cache, func(_ string, expiry time.Time) bool { return !now.Before(expiry) })
+		if len(cache) >= ipMaxMemCache {
+			clear(cache)
 		}
 	}
-	r.failed[ip] = now.Add(ipFailureCooldown)
+	cache[ip] = until
 }
 
 func (r *ipResolver) applySources(rows []rankRow) {
@@ -501,28 +491,6 @@ func formatIPInfo(info ipInfo) (location, isp string) {
 		isp = name
 	}
 	return location, isp
-}
-
-func (r *ipResolver) refineChineseISP(ctx context.Context, ip string, info ipInfo) ipInfo {
-	if !isChinaMainland(info.Country) {
-		return info
-	}
-	if canonical, ok := normalizeISP(info.ASN, info.ISP); ok {
-		info.ISP = canonical
-		return info
-	}
-	if r.cnISP == nil || ctx.Err() != nil {
-		return info
-	}
-	cn, err := r.cnISP(ctx, r.client, ip)
-	if err != nil {
-		return info
-	}
-	cnISP := cleanCNISP(cn.ISP)
-	if cnISP != "" {
-		info.ISP = cnISP
-	}
-	return info
 }
 
 func isChinaMainland(country string) bool {

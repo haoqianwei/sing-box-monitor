@@ -238,7 +238,12 @@ func (s *store) remove(ctx context.Context, id string) error {
 }
 
 func (s *store) prune(ctx context.Context, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM connections WHERE started_at < ?", now.Add(-historyWindow).UnixMilli())
+	// Hourly increments expire independently of the cumulative counters.
+	cutoff := now.Add(-historyWindow)
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM traffic WHERE hour < ?", cutoff.Truncate(time.Hour).UnixMilli()); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM connections WHERE started_at < ? AND observed_at < ?", cutoff.UnixMilli(), cutoff.UnixMilli())
 	if err != nil {
 		return err
 	}

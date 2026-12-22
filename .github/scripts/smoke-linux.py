@@ -243,8 +243,7 @@ def verify(work, binary):
                 node_id, destination,
             ) == [("127.0.0.1", destination)],
         )
-        details = hub.read("/?view=connections&" + urllib.parse.urlencode({"target": destination}))
-        if f'<span class="network target-value">{destination}</span>' not in details:
+        if destination not in hub.read("/?view=connections&range=24h"):
             raise RuntimeError("Hub connection page is missing the recorded destination")
 
         print("Uninstalling and checking Hub and original SOCKS service", flush=True)

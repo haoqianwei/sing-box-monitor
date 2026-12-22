@@ -623,10 +623,7 @@ func (h *server) report(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range report.Connections {
 		c := &report.Connections[i]
-		c.SourceIP = wire.NormalizeIP(c.SourceIP)
-		if c.ID == "" || len(c.ID) > 100 || c.StartedAt <= 0 || c.SourceIP == "" ||
-			c.Upload < 0 || c.Download < 0 || c.ClosedAt < 0 || c.ObservedAt < 0 ||
-			len(c.User) > 512 || len(c.Inbound) > 160 || len(c.Destination) > 512 || len(c.Domain) > 512 {
+		if !c.NormalizeAndValidate() {
 			http.Error(w, "invalid connection", http.StatusBadRequest)
 			return
 		}
