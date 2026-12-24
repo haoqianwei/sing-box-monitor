@@ -137,18 +137,13 @@ func connection(event *pb.ConnectionEvent, monitorFrom int64) (wire.Connection, 
 	conn := wire.Connection{ID: id, StartedAt: c.GetCreatedAt(), SourceIP: c.GetSource(), Inbound: inbound,
 		Destination: c.GetDestination(), Domain: c.GetDomain(), User: c.GetUser(),
 		Upload: max(0, c.GetUplinkTotal()), Download: max(0, c.GetDownlinkTotal()), ClosedAt: max(0, event.GetClosedAt(), c.GetClosedAt())}
-	if !conn.NormalizeAndValidate() || isGenerate204(conn.Domain, conn.Destination) {
+	if !conn.NormalizeAndValidate() || isProbeTarget(conn.Domain) || isProbeTarget(conn.Destination) {
 		return wire.Connection{}, false
 	}
 	return conn, true
 }
 
-func isGenerate204(domain, destination string) bool {
-	_, port, _ := net.SplitHostPort(destination)
-	return isProbeTarget(destination, port) || (domain != "" && isProbeTarget(domain, port))
-}
-
-func isProbeTarget(target, port string) bool {
+func isProbeTarget(target string) bool {
 	target = strings.ToLower(strings.TrimSpace(target))
 	target, _, _ = strings.Cut(target, "?")
 	target, _, _ = strings.Cut(target, "#")
@@ -159,14 +154,14 @@ func isProbeTarget(target, port string) bool {
 		return true
 	}
 	// Connection events normally expose only a host, without the HTTP path.
-	if name, explicitPort, err := net.SplitHostPort(host); err == nil {
-		host, port = name, explicitPort
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
 	}
 	host = strings.TrimSuffix(host, ".")
 	label, _, _ := strings.Cut(host, ".")
 	return label == "generate204" || label == "generate_204" ||
-		(host == "www.gstatic.com" && port == "443") ||
-		host == "cp.cloudflare.com" ||
+		host == "www.gstatic.com" ||
+		host == "cp.cloudflare.com" || host == "captive.apple.com" ||
 		host == "connectivitycheck.gstatic.com" || host == "connectivitycheck.google.com"
 }
 

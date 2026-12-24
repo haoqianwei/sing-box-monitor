@@ -22,11 +22,14 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-func TestConnectionFiltersGenerate204(t *testing.T) {
+func TestConnectionFiltersProbeTargets(t *testing.T) {
 	for _, tt := range []struct {
 		domain, destination string
 		keep                bool
 	}{
+		{"captive.apple.com", "192.0.2.2:443", false},
+		{"", "Captive.Apple.Com.:80", false},
+		{"", "captive.apple.com.example.org:443", true},
 		{"cp.cloudflare.com", "192.0.2.2:443", false},
 		{"", "CP.Cloudflare.Com.:80", false},
 		{"", "https://cp.cloudflare.com/", false},
@@ -37,7 +40,7 @@ func TestConnectionFiltersGenerate204(t *testing.T) {
 		{"generate204.example.com", "", false},
 		{"", "www.gstatic.com:443", false},
 		{"WWW.GSTATIC.COM.", "192.0.2.2:443", false},
-		{"www.gstatic.com", "192.0.2.2:80", true},
+		{"www.gstatic.com", "192.0.2.2:80", false},
 		{"", "fonts.gstatic.com:443", true},
 		{"", "www.gstatic.com.example.org:443", true},
 		{"", "https://www.gstatic.com/generate_204?test=1", false},

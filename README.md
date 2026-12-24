@@ -37,7 +37,7 @@ Hub 镜像和 Agent 均支持 Linux `amd64`、`arm64`。节点需运行 sing-box
 
 - 趋势和排行统计所选时段内新增的字节数，默认展示今天零点至今的数据。近 24 小时包括当前小时，近 7 天包括今天，按 UTC+8 划分日期。连接明细显示整条连接的累计流量，结束后显示时长。
 - 节点的在线状态和活跃连接数每 15 秒刷新，来自 sing-box 的节点状态，不受 IP、目标筛选和测速过滤影响。流量统计在查询或刷新页面时更新。
-- Agent 跳过 `cp.cloudflare.com`（所有端口）和 `www.gstatic.com:443` 的所有连接，包括普通 HTTPS 访问。连接事件通常不含 URL 路径。用户列取自 sing-box 的入站用户标识，未提供时显示「未标识」。
+- Agent 跳过 `captive.apple.com`、`cp.cloudflare.com`和 `www.gstatic.com` 所有端口的连接，包括普通 HTTPS 访问。连接事件通常不含 URL 路径。用户列取自 sing-box 的入站用户标识，未提供时显示「未标识」。
 - Hub 按小时清理 7 天前的流量。最近 7 天仍有采样的长连接保留累计值，后续只统计增量。重试和重连按累计值去重，断线期间或首次快照中无法逐小时还原的流量归入采样小时。
 
 升级时先备份数据卷，更新 Hub 并沿用原数据卷，数据库会自动迁移。旧记录保留，缺少流量字段的记录显示「未采集」。然后用相应架构的新版程序替换节点上的 `/usr/local/lib/sing-box-monitor/sing-box-monitor`，保留执行权限并执行 `systemctl restart sing-box-monitor.service`。请保留原节点和凭据，卸载会删除历史数据。
