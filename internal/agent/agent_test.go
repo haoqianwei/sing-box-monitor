@@ -148,8 +148,11 @@ func TestRunRetriesUnacknowledgedConnectionBatch(t *testing.T) {
 			eventType = pb.ConnectionEventType_CONNECTION_EVENT_CLOSED
 		}
 		add(fmt.Sprintf("connection-%d", i), startedAt, eventType)
+		// Complete the update before the batch fills and wakes the reporter.
+		if i == 0 {
+			add("connection-0", startedAt, pb.ConnectionEventType_CONNECTION_EVENT_CLOSED)
+		}
 	}
-	add("connection-0", startedAt, pb.ConnectionEventType_CONNECTION_EVENT_CLOSED)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

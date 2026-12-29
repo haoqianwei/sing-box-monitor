@@ -25,7 +25,7 @@ type backlog struct {
 	recentIndex int
 	dropped     uint64
 	connected   bool
-	active      int
+	active      *int
 	statusAt    time.Time
 	ready       chan struct{}
 }
@@ -80,7 +80,7 @@ func (b *backlog) setConnected(connected bool) {
 func (b *backlog) setStatus(active int, at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.active, b.statusAt = active, at
+	b.active, b.statusAt = &active, at
 }
 
 func (b *backlog) snapshot(now time.Time) wire.Report {
@@ -91,8 +91,7 @@ func (b *backlog) snapshot(now time.Time) wire.Report {
 		report.Connections = append(report.Connections, b.latest[k])
 	}
 	if !b.statusAt.IsZero() && now.Sub(b.statusAt) < heartbeatInterval {
-		active := b.active
-		report.Active = &active
+		report.Active = b.active
 		report.StreamOK = b.connected
 	}
 	return report

@@ -164,7 +164,7 @@ func TestReportsCannotRecreateRemovedNode(t *testing.T) {
 	t.Cleanup(func() { s.db.Close() })
 	ctx := t.Context()
 	now := time.Now()
-	n, ticket, err := s.addNode(ctx, "race-test", now)
+	n, ticket, err := s.addNode(ctx, "race-test", false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestDashboardPagination(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
 	for _, name := range []string{"akko", "hhost", "lax4"} {
-		n, ticket, err := h.store.addNode(ctx, name, now)
+		n, ticket, err := h.store.addNode(ctx, name, false, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,5 +265,35 @@ func TestDashboardPagination(t *testing.T) {
 				t.Error("next page lost the target filter")
 			}
 		}
+	}
+}
+
+func TestCaddyCommands(t *testing.T) {
+	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://localhost:8080", Password: "test-admin-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.store.db.Close()
+	r := httptest.NewRequest("POST", "/admin/nodes", nil)
+	r.PostForm = url.Values{"name": {"edge-naive"}, "source": {"caddy"}}
+	w := httptest.NewRecorder()
+	h.add(w, r, "csrf")
+	if !strings.Contains(w.Body.String(), " install-caddy ") {
+		t.Fatal("Caddy install command missing")
+	}
+	nodes, err := h.store.nodes(t.Context())
+	if err != nil || len(nodes) != 1 || !nodes[0].Caddy {
+		t.Fatalf("unexpected nodes %v: %v", nodes, err)
+	}
+	r.SetPathValue("id", nodes[0].ID)
+	w = httptest.NewRecorder()
+	h.renew(w, r, "csrf")
+	if !strings.Contains(w.Body.String(), " install-caddy ") {
+		t.Fatal("renewal switched collector")
+	}
+	w = httptest.NewRecorder()
+	h.uninstall(w, r, "csrf")
+	if !strings.Contains(w.Body.String(), " uninstall-caddy ") {
+		t.Fatal("uninstall switched collector")
 	}
 }

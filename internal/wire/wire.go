@@ -68,6 +68,7 @@ type AgentConfig struct {
 	HubURL      string `json:"hub_url"`
 	AgentToken  string `json:"agent_token"`
 	MonitorFrom int64  `json:"monitor_from"`
+	CaddyLog    string `json:"caddy_log,omitempty"`
 	APIAddress  string `json:"api_address"`
 	APISecret   string `json:"api_secret"`
 }

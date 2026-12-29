@@ -102,7 +102,7 @@
     <section class="node-section panel" aria-labelledby="nodes-title">
       <div class="node-heading" data-node-summary>
         <h2 id="nodes-title">节点状态</h2>
-        {{if .Nodes}}<span class="node-totals"><b data-online>{{.Overview.Online}}</b> 在线 · <b data-active>{{.Overview.Active}}</b> 活跃连接</span>
+        {{if .Nodes}}<span class="node-totals"><b data-online>{{.Overview.Online}}</b> 在线 · <b data-active>{{.Overview.Active}}</b> 活跃连接（仅 sing-box）</span>
         <span class="muted" data-poll-state>节点每 15 秒刷新</span>{{end}}
       </div>
       {{if .Nodes}}
@@ -328,6 +328,13 @@
             <span>节点名称</span>
             <input name="name" placeholder="如 edge-01" required maxlength="64" autocomplete="off">
           </label>
+          <label class="field">
+            <span>采集来源</span>
+            <select name="source">
+              <option value="sing-box">sing-box</option>
+              <option value="caddy">Caddy NaiveProxy</option>
+            </select>
+          </label>
           <button class="button primary" type="submit">生成安装命令</button>
         </form>
         {{if .Message}}<p class="feedback" role="alert">{{.Message}}</p>{{end}}
@@ -357,7 +364,7 @@
           <tbody>
             {{range .Nodes}}
             <tr data-node="{{.ID}}">
-              <td class="node-name">{{.Name}}</td>
+              <td class="node-name">{{.Name}}{{if .Caddy}} <small class="muted">NaiveProxy</small>{{end}}</td>
               <td>{{template "node-badge" .}}</td>
               <td data-label="活跃连接" data-field="active">{{.Active}}</td>
               <td data-label="最近心跳" class="time-cell">{{template "node-time" .}}</td>

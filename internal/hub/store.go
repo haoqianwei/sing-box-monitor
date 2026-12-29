@@ -42,7 +42,7 @@ type store struct {
 type node struct {
 	ID, Name                            string
 	Created, Seen, Removal, EnrollUntil sql.NullInt64
-	Enrolled, StreamOK                  bool
+	Enrolled, StreamOK, Caddy           bool
 	Active                              sql.NullInt64
 	Dropped                             int64
 }
@@ -120,7 +120,7 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 3 {
+	if version > 4 {
 		return fmt.Errorf("database schema %d is newer than this program", version)
 	}
 	if version < 2 {
@@ -136,6 +136,12 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 4 {
+		if _, err := tx.Exec(`ALTER TABLE nodes ADD COLUMN caddy INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version=4;`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -148,13 +154,13 @@ func (s *store) signingKey() ([]byte, error) {
 	return key, err
 }
 
-func (s *store) addNode(ctx context.Context, name string, now time.Time) (node, string, error) {
-	n := node{ID: wire.Token(18), Name: name}
+func (s *store) addNode(ctx context.Context, name string, caddy bool, now time.Time) (node, string, error) {
+	n := node{ID: wire.Token(18), Name: name, Caddy: caddy}
 	ticket := wire.Token(32)
 	result, err := s.db.ExecContext(ctx, `
-		INSERT INTO nodes (id, name, created_at, enroll_hash, enroll_until)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING`,
-		n.ID, n.Name, now.UnixMilli(), wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli())
+		INSERT INTO nodes (id, name, created_at, enroll_hash, enroll_until, caddy)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING`,
+		n.ID, n.Name, now.UnixMilli(), wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli(), caddy)
 	if err != nil {
 		return node{}, "", err
 	}
@@ -169,8 +175,8 @@ func (s *store) renew(ctx context.Context, id string, now time.Time) (node, stri
 	n := node{ID: id}
 	err := s.db.QueryRowContext(ctx, `
 		UPDATE nodes SET enroll_hash = ?, enroll_until = ?
-		WHERE id = ? AND last_seen IS NULL AND uninstall_requested IS NULL RETURNING name`,
-		wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli(), id).Scan(&n.Name)
+		WHERE id = ? AND last_seen IS NULL AND uninstall_requested IS NULL RETURNING name, caddy`,
+		wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli(), id).Scan(&n.Name, &n.Caddy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return node{}, "", errMissing
 	}
@@ -225,7 +231,7 @@ func (s *store) report(ctx context.Context, token string, report wire.Report, no
 func (s *store) requestRemoval(ctx context.Context, id string, now time.Time) (node, error) {
 	n := node{ID: id}
 	err := s.db.QueryRowContext(ctx, `UPDATE nodes SET uninstall_requested = ?
-		WHERE id = ? RETURNING name`, now.UnixMilli(), id).Scan(&n.Name)
+		WHERE id = ? RETURNING name, caddy`, now.UnixMilli(), id).Scan(&n.Name, &n.Caddy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return node{}, errMissing
 	}
@@ -300,7 +306,7 @@ func (s *store) getIPInfos(ctx context.Context, ips []string) (map[string]ipInfo
 
 func (s *store) nodes(ctx context.Context) ([]node, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, created_at, last_seen, uninstall_requested, enroll_until,
-		agent_hash IS NOT NULL, stream_ok, active, dropped FROM nodes ORDER BY name`)
+		agent_hash IS NOT NULL, stream_ok, active, dropped, caddy FROM nodes ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +315,7 @@ func (s *store) nodes(ctx context.Context) ([]node, error) {
 	for rows.Next() {
 		var n node
 		if err := rows.Scan(&n.ID, &n.Name, &n.Created, &n.Seen, &n.Removal, &n.EnrollUntil, &n.Enrolled,
-			&n.StreamOK, &n.Active, &n.Dropped); err != nil {
+			&n.StreamOK, &n.Active, &n.Dropped, &n.Caddy); err != nil {
 			return nil, err
 		}
 		nodes = append(nodes, n)

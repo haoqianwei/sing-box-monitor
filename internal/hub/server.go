@@ -73,6 +73,7 @@ type nodeView struct {
 	Active   string `json:"active"`
 	Seen     string `json:"seen"`
 	Dropped  int64  `json:"dropped"`
+	Caddy    bool   `json:"-"`
 	CanRenew bool   `json:"-"`
 	Enrolled bool   `json:"-"`
 }
@@ -341,7 +342,7 @@ func (h *server) nodeViews(ctx context.Context) ([]nodeView, error) {
 	result := make([]nodeView, 0, len(rows))
 	now := time.Now()
 	for _, n := range rows {
-		v := nodeView{ID: n.ID, Name: n.Name, CanRenew: !n.Seen.Valid && !n.Removal.Valid, Enrolled: n.Enrolled,
+		v := nodeView{Caddy: n.Caddy, ID: n.ID, Name: n.Name, CanRenew: !n.Seen.Valid && !n.Removal.Valid, Enrolled: n.Enrolled,
 			State: "待安装", Tone: "neutral", Active: "—", Seen: "—", Dropped: n.Dropped}
 		if n.Enrolled {
 			v.State = "待连接"
@@ -515,7 +516,7 @@ func (h *server) add(w http.ResponseWriter, r *http.Request, csrf string) {
 		h.managementPage(w, r, csrf, "", "", "节点名称需要在 1 到 64 个字符之间")
 		return
 	}
-	n, ticket, err := h.store.addNode(r.Context(), name, time.Now())
+	n, ticket, err := h.store.addNode(r.Context(), name, r.PostForm.Get("source") == "caddy", time.Now())
 	if errors.Is(err, errName) {
 		h.managementPage(w, r, csrf, "", "", "已有同名节点")
 		return
@@ -541,8 +542,11 @@ func (h *server) renew(w http.ResponseWriter, r *http.Request, csrf string) {
 }
 
 func (h *server) showInstall(w http.ResponseWriter, r *http.Request, csrf string, n node, ticket string) {
-	h.managementPage(w, r, csrf, h.command("install", n.ID, ticket),
-		"在 "+n.Name+" 上执行。令牌 30 分钟内有效。首次启用 API 会重启 sing-box。", "")
+	action, notice := "install", "首次启用 API 会重启 sing-box。"
+	if n.Caddy {
+		action, notice = "install-caddy", "请先按 README 配置 naive-log 组和 /var/log/caddy-naive/access.json。隧道关闭后统计流量。"
+	}
+	h.managementPage(w, r, csrf, h.command(action, n.ID, ticket), "在 "+n.Name+" 上执行。令牌 30 分钟内有效。"+notice, "")
 }
 
 func (h *server) signRemoval(payload string) string {
@@ -564,7 +568,11 @@ func (h *server) uninstall(w http.ResponseWriter, r *http.Request, csrf string) 
 	}
 	payload := n.ID + "." + strconv.FormatInt(now.Add(time.Hour).Unix(), 10)
 	ticket := payload + "." + h.signRemoval(payload)
-	h.managementPage(w, r, csrf, h.command("uninstall", n.ID, ticket),
+	action := "uninstall"
+	if n.Caddy {
+		action = "uninstall-caddy"
+	}
+	h.managementPage(w, r, csrf, h.command(action, n.ID, ticket),
 		"在 "+n.Name+" 上执行。命令 1 小时内有效，卸载成功后会删除该节点的全部记录。", "")
 }
 

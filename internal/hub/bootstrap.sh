@@ -11,7 +11,9 @@ hub=$2
 node=$3
 ticket=$4
 
+set --
 case "$action" in
+    install-caddy|uninstall-caddy) action=${action%-caddy}; set -- --caddy ;;
     install|uninstall) ;;
     *) echo "Unknown agent action." >&2; exit 1 ;;
 esac
@@ -29,4 +31,4 @@ curl -fsS "$base/sing-box-monitor" -o "$tmp/sing-box-monitor"
 curl -fsS "$base/sing-box-monitor.sha256" -o "$tmp/sing-box-monitor.sha256"
 (cd "$tmp" && sha256sum -c sing-box-monitor.sha256)
 chmod 0700 "$tmp/sing-box-monitor"
-"$tmp/sing-box-monitor" agent "$action" --hub "$hub" --node "$node" --ticket "$ticket"
+"$tmp/sing-box-monitor" agent "$action" --hub "$hub" --node "$node" --ticket "$ticket" "$@"

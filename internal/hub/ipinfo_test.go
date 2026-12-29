@@ -230,7 +230,7 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 	responseBody(t, res, err, http.StatusSeeOther)
 
 	now := time.Now()
-	node, ticket, err := h.store.addNode(ctx, "edge-01", now)
+	node, ticket, err := h.store.addNode(ctx, "edge-01", false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 	}
 }
 
-func TestMigrateV1ToV3(t *testing.T) {
+func TestMigrateV1ToV4(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "monitor.db")
 	rawDB, err := sql.Open("sqlite", dbPath)
@@ -302,8 +302,8 @@ func TestMigrateV1ToV3(t *testing.T) {
 	t.Cleanup(func() { s.db.Close() })
 
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
-		t.Fatalf("expected user_version 3, got %d (%v)", version, err)
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+		t.Fatalf("expected user_version 4, got %d (%v)", version, err)
 	}
 	now := time.Now().UnixMilli()
 	if err := s.saveIPInfo(t.Context(), "8.8.8.8", ipInfo{Country: "美国", ISP: "Google LLC", ASN: 15169, UpdatedAt: now}); err != nil {

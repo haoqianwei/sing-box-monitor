@@ -31,32 +31,37 @@ func Run(ctx context.Context, config wire.AgentConfig) error {
 	if config.NodeID == "" || config.AgentToken == "" || config.MonitorFrom <= 0 {
 		return errors.New("Agent configuration is missing enrollment data")
 	}
-	native, err := singbox.Dial(config.APIAddress, config.APISecret)
-	if err != nil {
-		return err
-	}
-	defer native.Close()
-
 	b := newBacklog()
 	var watchers sync.WaitGroup
-	watchers.Go(func() {
-		active := make(map[string]wire.Connection)
-		watch(ctx, "connections", native.Connections, func(frame *pb.ConnectionEvents) {
-			b.setConnected(true)
-			collect(frame, active, b, config.MonitorFrom, time.Now().UnixMilli())
-		}, func() { b.setConnected(false) })
-	})
-	resetStatus := func() { b.setStatus(0, time.Time{}) }
-	watchers.Go(func() {
-		watch(ctx, "status", native.Status, func(frame *pb.Status) {
-			if frame.GetTrafficAvailable() && frame.GetConnectionsIn() >= 0 {
-				b.setStatus(int(frame.GetConnectionsIn()), time.Now())
-			} else {
-				resetStatus()
-			}
-		}, resetStatus)
-	})
+	if config.CaddyLog != "" {
+		ready := make(chan struct{})
+		watchers.Go(func() { watchCaddy(ctx, config, b, ready) })
+		<-ready
+	} else {
+		native, err := singbox.Dial(config.APIAddress, config.APISecret)
+		if err != nil {
+			return err
+		}
+		defer native.Close()
 
+		watchers.Go(func() {
+			active := make(map[string]wire.Connection)
+			watch(ctx, "connections", native.Connections, func(frame *pb.ConnectionEvents) {
+				b.setConnected(true)
+				collect(frame, active, b, config.MonitorFrom, time.Now().UnixMilli())
+			}, func() { b.setConnected(false) })
+		})
+		resetStatus := func() { b.setStatus(0, time.Time{}) }
+		watchers.Go(func() {
+			watch(ctx, "status", native.Status, func(frame *pb.Status) {
+				if frame.GetTrafficAvailable() && frame.GetConnectionsIn() >= 0 {
+					b.setStatus(int(frame.GetConnectionsIn()), time.Now())
+				} else {
+					resetStatus()
+				}
+			}, resetStatus)
+		})
+	}
 	httpClient := &http.Client{
 		Timeout: 8 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {

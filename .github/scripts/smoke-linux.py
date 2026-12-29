@@ -1,6 +1,7 @@
 """Exercise the Hub bootstrap with a disposable, real systemd sing-box service."""
 
 import contextlib
+import grp
 import hashlib
 import http.cookiejar
 import http.server
@@ -28,6 +29,11 @@ ARCHIVE = f"sing-box-{VERSION}-linux-amd64"
 RELEASE = f"https://github.com/SagerNet/sing-box/releases/download/v{VERSION}/{ARCHIVE}.tar.gz"
 CORE = "sing-box.service"
 AGENT = "sing-box-monitor.service"
+NAIVE = "caddy-naive-monitor.service"
+NAIVE_UNIT = Path("/etc/systemd/system") / NAIVE
+NAIVE_STATE = Path("/etc/caddy-naive-monitor")
+NAIVE_FILES = Path("/usr/local/lib/caddy-naive-monitor")
+NAIVE_LOG = Path("/var/log/caddy-naive")
 CORE_UNIT = Path("/run/systemd/system") / CORE
 AGENT_UNIT = Path("/etc/systemd/system") / AGENT
 AGENT_STATE = Path("/etc/sing-box-monitor")
@@ -137,10 +143,12 @@ class Hub:
 
 
 def check_disposable_host():
-    for unit in (CORE, AGENT):
+    if any(g.gr_name == "naive-log" for g in grp.getgrall()):
+        raise RuntimeError("naive-log already exists; use a disposable Linux runner")
+    for unit in (CORE, AGENT, NAIVE):
         if systemctl("show", "--property=LoadState", "--value", unit) != "not-found":
             raise RuntimeError(f"{unit} already exists; use a disposable Linux runner")
-    for path in (CORE_UNIT, AGENT_UNIT, AGENT_STATE, AGENT_FILES, LOCK_DIR):
+    for path in (CORE_UNIT, AGENT_UNIT, AGENT_STATE, AGENT_FILES, LOCK_DIR, NAIVE_UNIT, NAIVE_STATE, NAIVE_FILES, NAIVE_LOG):
         sudo("test", "!", "-e", path)
 
 
@@ -246,6 +254,30 @@ def verify(work, binary):
         if destination not in hub.read("/?view=connections&range=24h"):
             raise RuntimeError("Hub connection page is missing the recorded destination")
 
+        print("Checking independent NaiveProxy Agent alongside sing-box", flush=True)
+        sudo("groupadd", "--system", "naive-log")
+        sudo("install", "-d", "-m", "2750", "-o", os.getuid(), "-g", "naive-log", NAIVE_LOG)
+        access = NAIVE_LOG / "access.json"
+        access.touch(mode=0o640)
+        hub.execute("/admin/nodes", "install-caddy", {
+            "name": "ci-naive", "source": "caddy", "csrf": hub.manage().csrf,
+        })
+        naive_id = wait_for("Naive Agent online", lambda: next((
+            n["id"] for n in hub.nodes() if n["id"] != node_id and n["state"] == "在线" and n["active"] == "—"
+        ), None))
+        with access.open("a") as stream:
+            print(json.dumps({
+                "ts": time.time(), "duration": 0, "bytes_read": 86, "size": 396, "status": 200,
+                "request": {"remote_ip": "127.0.0.1", "method": "CONNECT",
+                            "proto": "HTTP/2.0", "host": "example.org:443"},
+            }), file=stream)
+        wait_for("Naive tunnel on Hub", lambda: rows(
+            "SELECT source_ip, upload, download FROM connections WHERE node_id = ?", naive_id,
+        ) == [("127.0.0.1", 86, 396)])
+        hub.execute(f"/admin/nodes/{naive_id}/uninstall", "uninstall-caddy", {"csrf": hub.manage().csrf})
+        if systemctl("is-active", AGENT) != "active" or not proxy_request():
+            raise RuntimeError("removing Naive Agent affected sing-box")
+
         print("Uninstalling and checking Hub and original SOCKS service", flush=True)
         uninstall_command = hub.execute(
             f"/admin/nodes/{node_id}/uninstall", "uninstall", {"csrf": hub.manage().csrf}
@@ -280,13 +312,14 @@ def main():
             log = work / "hub.log"
             if log.exists():
                 print(log.read_text(), flush=True)
-            subprocess.run(["sudo", "-n", "journalctl", "--no-pager", "-n", "40", "-u", CORE, "-u", AGENT])
+            subprocess.run(["sudo", "-n", "journalctl", "--no-pager", "-n", "40", "-u", CORE, "-u", AGENT, "-u", NAIVE])
             raise
         finally:
-            subprocess.run(["sudo", "-n", "systemctl", "disable", "--now", AGENT], capture_output=True)
+            subprocess.run(["sudo", "-n", "systemctl", "disable", "--now", AGENT, NAIVE], capture_output=True)
             subprocess.run(["sudo", "-n", "systemctl", "stop", CORE], capture_output=True)
-            sudo("rm", "-f", CORE_UNIT, AGENT_UNIT)
-            sudo("rm", "-rf", AGENT_STATE, AGENT_FILES, LOCK_DIR)
+            sudo("rm", "-f", CORE_UNIT, AGENT_UNIT, NAIVE_UNIT)
+            sudo("rm", "-rf", AGENT_STATE, AGENT_FILES, LOCK_DIR, NAIVE_STATE, NAIVE_FILES, NAIVE_LOG)
+            subprocess.run(["sudo", "-n", "groupdel", "naive-log"], capture_output=True)
             # The root-run core can leave state in our disposable directory.
             sudo("chown", "-R", f"{os.getuid()}:{os.getgid()}", work)
             systemctl("daemon-reload")
