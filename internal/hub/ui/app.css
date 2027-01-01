@@ -254,7 +254,9 @@ th:last-child, td:last-child { padding-right: 19px; }
 .ranking meter::-webkit-meter-bar { background: #e2e9f5; border: 0; }
 .ranking meter::-webkit-meter-optimum-value { background: var(--accent); }
 .ranking meter::-moz-meter-bar { background: var(--accent); }
-.records tbody tr:hover td { background: #f0f6ff; }
+@media (hover: hover) and (width > 680px) {
+  .records tbody tr:hover td { background: #f0f6ff; }
+}
 
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 18px 19px 4px; border-top: 1px solid var(--line); gap: 12px; }
 .metrics dt, .overview small { color: var(--muted); font-size: 13px; font-weight: 500; }
@@ -282,7 +284,7 @@ th:last-child, td:last-child { padding-right: 19px; }
   .segments a { padding: 7px; }
 }
 .records th:first-child, .records td:first-child { position: sticky; left: 0; min-width: 120px; max-width: min(40vw, 260px); white-space: normal; overflow-wrap: anywhere; }
-.records tr:nth-child(odd) td:first-child { background: var(--surface); }
+.records tr:where(:nth-child(odd)) td:first-child { background: var(--surface); }
 .records td { vertical-align: middle; }
 .records td, .records th { padding-inline: 12px; }
 @media (max-width: 680px) {
