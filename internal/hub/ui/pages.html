@@ -369,15 +369,11 @@
                     <input type="hidden" name="csrf" value="{{$.CSRF}}">
                     <button class="button secondary compact" type="submit">生成卸载命令</button>
                   </form>
-                  <details class="more-actions">
-                    <summary class="button quiet compact">更多</summary>
-                    <div class="action-menu">
-                      <form method="post" action="/admin/nodes/{{.ID}}/delete" data-confirm="确定强制移除此节点？此操作会立即撤销凭据并删除该节点的所有连接记录。">
-                        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-                        <button class="button danger compact" type="submit">强制移除</button>
-                      </form>
-                    </div>
-                  </details>
+                  <button type="button" class="button quiet compact more-actions" popovertarget="actions-{{.ID}}" aria-label="{{.Name}} 的更多操作">更多</button>
+                  <form popover id="actions-{{.ID}}" class="action-menu" method="post" action="/admin/nodes/{{.ID}}/delete" data-confirm="确定强制移除此节点？此操作会立即撤销凭据并删除该节点的所有连接记录。">
+                    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <button class="button danger compact" type="submit">强制移除</button>
+                  </form>
                 </div>
               </td>
             </tr>
