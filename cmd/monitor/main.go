@@ -107,7 +107,6 @@ func runAgent(ctx context.Context, args []string) error {
 		}
 		return agent.Run(ctx, cfg)
 	case "install", "uninstall":
-		caddy := flags.Bool("caddy", false, "manage the independent Caddy NaiveProxy Agent")
 		address := flags.String("hub", "", "Hub URL")
 		id := flags.String("node", "", "Node ID")
 		ticket := flags.String("ticket", "", "short-lived Hub ticket")
@@ -116,7 +115,7 @@ func runAgent(ctx context.Context, args []string) error {
 		}
 		operation, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
-		return setup.Run(operation, args[0], *address, *id, *ticket, *caddy)
+		return setup.Run(operation, args[0], *address, *id, *ticket)
 	default:
 		return fmt.Errorf("unknown Agent command %q", args[0])
 	}

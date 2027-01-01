@@ -161,14 +161,14 @@
       {{template "scope" .}}
       {{with .Overview}}
       <dl class="metrics">
-        <div><dt>{{if eq $.Range "today"}}今日{{else}}总{{end}}流量</dt><dd>{{if .Measured}}{{bytes .Total}}{{else}}—{{end}}</dd></div>
-        <div><dt class="download">下载</dt><dd>{{if .Measured}}{{bytes .Download}}{{else}}—{{end}}</dd></div>
-        <div><dt class="upload">上传</dt><dd>{{if .Measured}}{{bytes .Upload}}{{else}}—{{end}}</dd></div>
+        <div><dt>{{if eq $.Range "today"}}今日{{else}}总{{end}}流量</dt><dd>{{if .Sources}}{{bytes .Total}}{{else}}—{{end}}</dd></div>
+        <div><dt class="download">下载</dt><dd>{{if .Sources}}{{bytes .Download}}{{else}}—{{end}}</dd></div>
+        <div><dt class="upload">上传</dt><dd>{{if .Sources}}{{bytes .Upload}}{{else}}—{{end}}</dd></div>
         <div><dt>独立来源 IP</dt><dd>{{.Sources}}</dd></div>
       </dl>
       <div class="section-title panel-heading">
         <h2>流量趋势 <small class="muted">UTC+8 · {{if eq $.Range "7d"}}按天{{else}}按小时{{end}}</small></h2>
-        {{if and .Measured (ne $.Range "today")}}<span class="muted">今日流量 <strong>{{bytes .Today}}</strong></span>{{end}}
+        {{if and .Sources (ne $.Range "today")}}<span class="muted">今日流量 <strong>{{bytes .Today}}</strong></span>{{end}}
       </div>
       {{if .Peak}}
       <div class="plot">
@@ -185,8 +185,8 @@
         {{end}}
         </div>
       </div>
-      {{else if .Measured}}<p class="empty">这段时间内没有流量。</p>
-      {{else}}<p class="empty">{{if .Sources}}当前记录未采集流量，请检查 Agent 版本。{{else}}当前范围内暂无连接。{{end}}</p>{{end}}
+      {{else if .Sources}}<p class="empty">这段时间内没有流量。</p>
+      {{else}}<p class="empty">当前范围内暂无连接。</p>{{end}}
       {{end}}
     </section>
     <section id="records" class="panel records" aria-labelledby="records-title">
@@ -227,7 +227,7 @@
                 {{if not (or .Destination .Domain)}}—{{end}}
               </td>
               <td data-label="用户">{{or .User "—"}}</td>
-              {{if .ObservedAt}}<td data-label="累计下载">{{bytes .Download}}</td><td data-label="累计上传">{{bytes .Upload}}</td>{{else}}<td colspan="2">未采集</td>{{end}}
+              <td data-label="累计下载">{{bytes .Download}}</td><td data-label="累计上传">{{bytes .Upload}}</td>
               <td data-label="时长">{{.Duration}}</td>
               <td data-label="入站" class="network">{{if .Inbound}}{{.Inbound}}{{else}}—{{end}}</td>
             </tr>
@@ -254,10 +254,8 @@
                 {{else if and (eq $.View "targets") .Label}}<a href="{{details $.Filter.Node $.Filter.IP $.Range .Label}}#records">{{.Label}}</a>
                 {{else}}{{or .Label "未标识"}}{{end}}
               </td>
-              {{if .Measured}}
               <td><strong>{{bytes (sum .Upload .Download)}}</strong></td>
               <td>{{.Share $.Overview.Total}}{{if $.Overview.Total}}<meter aria-hidden="true" min="0" max="{{$.Overview.Total}}" value="{{sum .Upload .Download}}"></meter>{{end}}</td><td data-label="下载 / 上传">{{bytes .Download}}<br><small class="muted">{{bytes .Upload}}</small></td>
-              {{else}}<td colspan="3" class="muted">未采集</td>{{end}}
               {{if eq $.View "sources"}}
               <td class="ip-info-cell" data-label="IP 信息"{{if .Pending}} data-ip-pending="{{.Label}}"{{end}}>
                 {{if or .Location .ISP}}
@@ -328,13 +326,6 @@
             <span>节点名称</span>
             <input name="name" placeholder="如 edge-01" required maxlength="64" autocomplete="off">
           </label>
-          <label class="field">
-            <span>采集来源</span>
-            <select name="source">
-              <option value="sing-box">sing-box</option>
-              <option value="caddy">Caddy NaiveProxy</option>
-            </select>
-          </label>
           <button class="button primary" type="submit">生成安装命令</button>
         </form>
         {{if .Message}}<p class="feedback" role="alert">{{.Message}}</p>{{end}}
@@ -364,7 +355,7 @@
           <tbody>
             {{range .Nodes}}
             <tr data-node="{{.ID}}">
-              <td class="node-name">{{.Name}}{{if .Caddy}} <small class="muted">NaiveProxy</small>{{end}}</td>
+              <td class="node-name">{{.Name}}</td>
               <td>{{template "node-badge" .}}</td>
               <td data-label="活跃连接" data-field="active">{{.Active}}</td>
               <td data-label="最近心跳" class="time-cell">{{template "node-time" .}}</td>

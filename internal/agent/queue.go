@@ -24,36 +24,53 @@ type backlog struct {
 	recent      []connectionKey
 	recentIndex int
 	dropped     uint64
+	hasAPI      bool
+	hasCaddy    bool
+	caddyAt     time.Time
 	connected   bool
 	active      *int
 	statusAt    time.Time
 	ready       chan struct{}
 }
 
-func newBacklog() *backlog {
+func newBacklog(hasAPI, hasCaddy bool) *backlog {
 	return &backlog{
-		latest:  make(map[connectionKey]wire.Connection),
-		pending: make([]connectionKey, 0, wire.QueueSize),
-		seen:    make(map[connectionKey]wire.Connection),
-		recent:  make([]connectionKey, 0, wire.QueueSize),
-		ready:   make(chan struct{}, 1),
+		hasAPI:   hasAPI,
+		hasCaddy: hasCaddy,
+		latest:   make(map[connectionKey]wire.Connection),
+		pending:  make([]connectionKey, 0, wire.QueueSize),
+		seen:     make(map[connectionKey]wire.Connection),
+		recent:   make([]connectionKey, 0, wire.QueueSize),
+		ready:    make(chan struct{}, 1),
 	}
 }
 
+func (b *backlog) drop() {
+	b.mu.Lock()
+	b.dropped++
+	b.mu.Unlock()
+}
+
 func (b *backlog) push(c wire.Connection) {
+	if !b.tryPush(c, wire.QueueSize) {
+		b.drop()
+	}
+}
+
+// tryPush returns false only when the caller must retry or drop the sample.
+func (b *backlog) tryPush(c wire.Connection, limit int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	k := key(c)
 	if _, pending := b.latest[k]; pending {
 		b.latest[k] = c
-		return
+		return true
 	}
 	if prev, found := b.seen[k]; found && prev.Upload == c.Upload && prev.Download == c.Download && prev.ClosedAt == c.ClosedAt {
-		return
+		return true
 	}
-	if len(b.pending) >= wire.QueueSize {
-		b.dropped++
-		return
+	if len(b.pending) >= limit {
+		return false
 	}
 	b.pending = append(b.pending, k)
 	b.latest[k] = c
@@ -63,6 +80,7 @@ func (b *backlog) push(c wire.Connection) {
 		default:
 		}
 	}
+	return true
 }
 
 func (b *backlog) size() int {
@@ -83,6 +101,12 @@ func (b *backlog) setStatus(active int, at time.Time) {
 	b.active, b.statusAt = &active, at
 }
 
+func (b *backlog) setCaddyStatus(at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.caddyAt = at
+}
+
 func (b *backlog) snapshot(now time.Time) wire.Report {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -90,10 +114,12 @@ func (b *backlog) snapshot(now time.Time) wire.Report {
 	for _, k := range b.pending[:min(wire.BatchSize, len(b.pending))] {
 		report.Connections = append(report.Connections, b.latest[k])
 	}
-	if !b.statusAt.IsZero() && now.Sub(b.statusAt) < heartbeatInterval {
+	if b.hasAPI && !b.statusAt.IsZero() && now.Sub(b.statusAt) < heartbeatInterval {
 		report.Active = b.active
-		report.StreamOK = b.connected
 	}
+	apiOK := b.connected && report.Active != nil
+	caddyOK := !b.caddyAt.IsZero() && now.Sub(b.caddyAt) < heartbeatInterval
+	report.StreamOK = (!b.hasAPI || apiOK) && (!b.hasCaddy || caddyOK)
 	return report
 }
 

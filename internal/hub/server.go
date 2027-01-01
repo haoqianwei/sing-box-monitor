@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,7 +74,6 @@ type nodeView struct {
 	Active   string `json:"active"`
 	Seen     string `json:"seen"`
 	Dropped  int64  `json:"dropped"`
-	Caddy    bool   `json:"-"`
 	CanRenew bool   `json:"-"`
 	Enrolled bool   `json:"-"`
 }
@@ -342,7 +342,7 @@ func (h *server) nodeViews(ctx context.Context) ([]nodeView, error) {
 	result := make([]nodeView, 0, len(rows))
 	now := time.Now()
 	for _, n := range rows {
-		v := nodeView{Caddy: n.Caddy, ID: n.ID, Name: n.Name, CanRenew: !n.Seen.Valid && !n.Removal.Valid, Enrolled: n.Enrolled,
+		v := nodeView{ID: n.ID, Name: n.Name, CanRenew: !n.Seen.Valid && !n.Removal.Valid, Enrolled: n.Enrolled,
 			State: "待安装", Tone: "neutral", Active: "—", Seen: "—", Dropped: n.Dropped}
 		if n.Enrolled {
 			v.State = "待连接"
@@ -501,13 +501,22 @@ func (h *server) ipInfo(w http.ResponseWriter, r *http.Request, _ string) {
 	_ = json.NewEncoder(w).Encode(views)
 }
 
+var safeShellWord = regexp.MustCompile(`^[a-zA-Z0-9_:./-]+$`)
+
 func shellArgument(s string) string {
+	if safeShellWord.MatchString(s) {
+		return s
+	}
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
-func (h *server) command(action, id, ticket string) string {
-	return fmt.Sprintf(`(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsS %s -o "$f" && { if [ "$(id -u)" -eq 0 ]; then set -- sh; else set -- sudo sh; fi; "$@" "$f" %s %s %s %s; })`,
-		shellArgument(h.publicURL+"/install.sh"), action, shellArgument(h.publicURL), shellArgument(id), shellArgument(ticket))
+func (h *server) command(token string, uninstall bool) string {
+	option := ""
+	if uninstall {
+		option = " --uninstall"
+	}
+	return fmt.Sprintf("curl -fsSL %s | sh -s --%s --server %s --token %s",
+		shellArgument(h.publicURL+"/install.sh"), option, shellArgument(h.publicURL), shellArgument(token))
 }
 
 func (h *server) add(w http.ResponseWriter, r *http.Request, csrf string) {
@@ -516,7 +525,7 @@ func (h *server) add(w http.ResponseWriter, r *http.Request, csrf string) {
 		h.managementPage(w, r, csrf, "", "", "节点名称需要在 1 到 64 个字符之间")
 		return
 	}
-	n, ticket, err := h.store.addNode(r.Context(), name, r.PostForm.Get("source") == "caddy", time.Now())
+	n, ticket, err := h.store.addNode(r.Context(), name, time.Now())
 	if errors.Is(err, errName) {
 		h.managementPage(w, r, csrf, "", "", "已有同名节点")
 		return
@@ -542,11 +551,8 @@ func (h *server) renew(w http.ResponseWriter, r *http.Request, csrf string) {
 }
 
 func (h *server) showInstall(w http.ResponseWriter, r *http.Request, csrf string, n node, ticket string) {
-	action, notice := "install", "首次启用 API 会重启 sing-box。"
-	if n.Caddy {
-		action, notice = "install-caddy", "请先按 README 配置 naive-log 组和 /var/log/caddy-naive/access.json。隧道关闭后统计流量。"
-	}
-	h.managementPage(w, r, csrf, h.command(action, n.ID, ticket), "在 "+n.Name+" 上执行。令牌 30 分钟内有效。"+notice, "")
+	h.managementPage(w, r, csrf, h.command(n.ID+"."+ticket, false),
+		"在 "+n.Name+" 上执行。令牌 30 分钟内有效。安装时自动检测 sing-box 和 Caddy，首次启用 sing-box API 会重启 sing-box。", "")
 }
 
 func (h *server) signRemoval(payload string) string {
@@ -568,11 +574,7 @@ func (h *server) uninstall(w http.ResponseWriter, r *http.Request, csrf string) 
 	}
 	payload := n.ID + "." + strconv.FormatInt(now.Add(time.Hour).Unix(), 10)
 	ticket := payload + "." + h.signRemoval(payload)
-	action := "uninstall"
-	if n.Caddy {
-		action = "uninstall-caddy"
-	}
-	h.managementPage(w, r, csrf, h.command(action, n.ID, ticket),
+	h.managementPage(w, r, csrf, h.command(ticket, true),
 		"在 "+n.Name+" 上执行。命令 1 小时内有效，卸载成功后会删除该节点的全部记录。", "")
 }
 
@@ -631,7 +633,7 @@ func (h *server) report(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range report.Connections {
 		c := &report.Connections[i]
-		if !c.NormalizeAndValidate() {
+		if c.ObservedAt <= 0 || !c.NormalizeAndValidate() {
 			http.Error(w, "invalid connection", http.StatusBadRequest)
 			return
 		}

@@ -63,7 +63,7 @@ func TestConnectionFiltersProbeTargets(t *testing.T) {
 }
 
 func TestBacklogDoesNotDoubleCountReplayAndBoundsMemory(t *testing.T) {
-	b := newBacklog()
+	b := newBacklog(true, false)
 	for i := 0; i <= wire.QueueSize; i++ {
 		b.push(wire.Connection{ID: fmt.Sprint(i), StartedAt: 1})
 	}
@@ -238,7 +238,7 @@ func TestRunRetriesUnacknowledgedConnectionBatch(t *testing.T) {
 }
 
 func TestCollectDeltasDuringReportAndReset(t *testing.T) {
-	b := newBacklog()
+	b := newBacklog(true, false)
 	active := make(map[string]wire.Connection)
 	start := &pb.ConnectionEvent{Id: "a", Connection: &pb.Connection{Id: "a", CreatedAt: 1, User: "alice", Source: "192.0.2.1", UplinkTotal: 4, DownlinkTotal: 7}}
 	update := &pb.ConnectionEvent{Id: "a", Type: pb.ConnectionEventType_CONNECTION_EVENT_UPDATE, UplinkDelta: 3, DownlinkDelta: 10}
@@ -272,5 +272,58 @@ func TestCollectDeltasDuringReportAndReset(t *testing.T) {
 	collect(&pb.ConnectionEvents{Reset_: true, Events: []*pb.ConnectionEvent{start, update, closeEvent}}, active, b, 1, 7)
 	if b.size() != 0 {
 		t.Fatal("filtered traffic leaked into report")
+	}
+}
+
+func TestNoCollector(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err := Run(ctx, wire.AgentConfig{NodeID: "test", AgentToken: "test", HubURL: "http://localhost", MonitorFrom: 1})
+	if err == nil {
+		t.Fatal("Agent started without a collector")
+	}
+}
+
+func TestCollectorHealth(t *testing.T) {
+	now := time.Now()
+	later := now.Add(heartbeatInterval)
+	caddy := newBacklog(false, true)
+	caddy.setCaddyStatus(now)
+	if r := caddy.snapshot(now); !r.StreamOK || r.Active != nil {
+		t.Fatalf("Caddy-only status: %+v", r)
+	}
+
+	b := newBacklog(true, true)
+	b.setCaddyStatus(now)
+	c, ok := caddyConnection([]byte(accessEntry), 1)
+	if !ok {
+		t.Fatal("invalid Caddy fixture")
+	}
+	b.push(c)
+	if r := b.snapshot(now); r.StreamOK || len(r.Connections) != 1 {
+		t.Fatalf("waiting for sing-box: %+v", r)
+	}
+	b.setConnected(true)
+	b.setStatus(7, now)
+	b.push(wire.Connection{ID: "native", StartedAt: 1})
+	if r := b.snapshot(now); !r.StreamOK || r.Active == nil || *r.Active != 7 || len(r.Connections) != 2 {
+		t.Fatalf("both collectors healthy: %+v", r)
+	}
+	b.setCaddyStatus(time.Time{})
+	if r := b.snapshot(now); r.StreamOK || r.Active == nil || *r.Active != 7 || len(r.Connections) != 2 {
+		t.Fatalf("Caddy unavailable: %+v", r)
+	}
+	b.setCaddyStatus(later)
+	if r := b.snapshot(later); r.StreamOK || r.Active != nil {
+		t.Fatalf("Caddy refreshed expired sing-box status: %+v", r)
+	}
+	b.setStatus(0, later)
+	b.setConnected(false)
+	if r := b.snapshot(later); r.StreamOK {
+		t.Fatal("Caddy masked a disconnected sing-box stream")
+	}
+	b.setConnected(true)
+	if r := b.snapshot(later); !r.StreamOK || r.Active == nil || *r.Active != 0 {
+		t.Fatalf("collectors failed to recover: %+v", r)
 	}
 }

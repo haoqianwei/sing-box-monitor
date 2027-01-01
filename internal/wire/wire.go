@@ -19,6 +19,8 @@ import (
 const (
 	BatchSize = 200
 	QueueSize = 4096
+
+	CaddyLogPath = "/run/caddy-log/access.log"
 )
 
 type Enrollment struct {
@@ -68,7 +70,7 @@ type AgentConfig struct {
 	HubURL      string `json:"hub_url"`
 	AgentToken  string `json:"agent_token"`
 	MonitorFrom int64  `json:"monitor_from"`
-	CaddyLog    string `json:"caddy_log,omitempty"`
+	Caddy       bool   `json:"caddy,omitempty"`
 	APIAddress  string `json:"api_address"`
 	APISecret   string `json:"api_secret"`
 }

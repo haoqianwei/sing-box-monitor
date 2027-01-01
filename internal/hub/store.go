@@ -20,9 +20,6 @@ import (
 //go:embed schema.sql
 var schema string
 
-//go:embed traffic.sql
-var trafficSchema string
-
 var (
 	errRejected = errors.New("credential rejected")
 	errMissing  = errors.New("node not found")
@@ -42,7 +39,7 @@ type store struct {
 type node struct {
 	ID, Name                            string
 	Created, Seen, Removal, EnrollUntil sql.NullInt64
-	Enrolled, StreamOK, Caddy           bool
+	Enrolled, StreamOK                  bool
 	Active                              sql.NullInt64
 	Dropped                             int64
 }
@@ -63,12 +60,12 @@ type ipInfo struct {
 }
 
 type rankRow struct {
-	Label, Nodes                          string
-	First, Last, Count, Sources, Measured int64
-	Upload, Download                      int64
-	Info                                  ipInfo
-	Location, ISP                         string
-	Pending                               bool
+	Label, Nodes                string
+	First, Last, Count, Sources int64
+	Upload, Download            int64
+	Info                        ipInfo
+	Location, ISP               string
+	Pending                     bool
 }
 
 type connectionRow struct {
@@ -101,7 +98,7 @@ func openStore(dir string) (*store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err = db.Exec("PRAGMA journal_mode=WAL"); err == nil {
-		err = migrate(db)
+		err = initSchema(db)
 	}
 	if err != nil {
 		db.Close()
@@ -110,7 +107,7 @@ func openStore(dir string) (*store, error) {
 	return &store{db}, nil
 }
 
-func migrate(db *sql.DB) error {
+func initSchema(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -120,27 +117,18 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 4 {
-		return fmt.Errorf("database schema %d is newer than this program", version)
+	const schemaVersion = 5
+	if version == schemaVersion {
+		return nil
 	}
-	if version < 2 {
-		if _, err := tx.Exec(schema); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("PRAGMA user_version=2"); err != nil {
-			return err
-		}
+	if version != 0 {
+		return fmt.Errorf("unsupported database schema %d, use a fresh data volume", version)
 	}
-	if version < 3 {
-		if _, err := tx.Exec(trafficSchema); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(schema); err != nil {
+		return err
 	}
-	if version < 4 {
-		if _, err := tx.Exec(`ALTER TABLE nodes ADD COLUMN caddy INTEGER NOT NULL DEFAULT 0;
-            PRAGMA user_version=4;`); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -154,13 +142,13 @@ func (s *store) signingKey() ([]byte, error) {
 	return key, err
 }
 
-func (s *store) addNode(ctx context.Context, name string, caddy bool, now time.Time) (node, string, error) {
-	n := node{ID: wire.Token(18), Name: name, Caddy: caddy}
+func (s *store) addNode(ctx context.Context, name string, now time.Time) (node, string, error) {
+	n := node{ID: wire.Token(18), Name: name}
 	ticket := wire.Token(32)
 	result, err := s.db.ExecContext(ctx, `
-		INSERT INTO nodes (id, name, created_at, enroll_hash, enroll_until, caddy)
-		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING`,
-		n.ID, n.Name, now.UnixMilli(), wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli(), caddy)
+		INSERT INTO nodes (id, name, created_at, enroll_hash, enroll_until)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING`,
+		n.ID, n.Name, now.UnixMilli(), wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli())
 	if err != nil {
 		return node{}, "", err
 	}
@@ -175,8 +163,8 @@ func (s *store) renew(ctx context.Context, id string, now time.Time) (node, stri
 	n := node{ID: id}
 	err := s.db.QueryRowContext(ctx, `
 		UPDATE nodes SET enroll_hash = ?, enroll_until = ?
-		WHERE id = ? AND last_seen IS NULL AND uninstall_requested IS NULL RETURNING name, caddy`,
-		wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli(), id).Scan(&n.Name, &n.Caddy)
+		WHERE id = ? AND last_seen IS NULL AND uninstall_requested IS NULL RETURNING name`,
+		wire.Hash(ticket), now.Add(30*time.Minute).UnixMilli(), id).Scan(&n.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return node{}, "", errMissing
 	}
@@ -231,7 +219,7 @@ func (s *store) report(ctx context.Context, token string, report wire.Report, no
 func (s *store) requestRemoval(ctx context.Context, id string, now time.Time) (node, error) {
 	n := node{ID: id}
 	err := s.db.QueryRowContext(ctx, `UPDATE nodes SET uninstall_requested = ?
-		WHERE id = ? RETURNING name, caddy`, now.UnixMilli(), id).Scan(&n.Name, &n.Caddy)
+		WHERE id = ? RETURNING name`, now.UnixMilli(), id).Scan(&n.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return node{}, errMissing
 	}
@@ -306,7 +294,7 @@ func (s *store) getIPInfos(ctx context.Context, ips []string) (map[string]ipInfo
 
 func (s *store) nodes(ctx context.Context) ([]node, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, created_at, last_seen, uninstall_requested, enroll_until,
-		agent_hash IS NOT NULL, stream_ok, active, dropped, caddy FROM nodes ORDER BY name`)
+		agent_hash IS NOT NULL, stream_ok, active, dropped FROM nodes ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +303,7 @@ func (s *store) nodes(ctx context.Context) ([]node, error) {
 	for rows.Next() {
 		var n node
 		if err := rows.Scan(&n.ID, &n.Name, &n.Created, &n.Seen, &n.Removal, &n.EnrollUntil, &n.Enrolled,
-			&n.StreamOK, &n.Active, &n.Dropped, &n.Caddy); err != nil {
+			&n.StreamOK, &n.Active, &n.Dropped); err != nil {
 			return nil, err
 		}
 		nodes = append(nodes, n)
@@ -353,8 +341,7 @@ func saveConnection(ctx context.Context, tx *sql.Tx, node string, c wire.Connect
  upload=max(upload,excluded.upload),download=max(download,excluded.download),
  closed_at=max(closed_at,excluded.closed_at),observed_at=max(observed_at,excluded.observed_at),
  username=coalesce(nullif(excluded.username,''),username),host=excluded.host
- WHERE excluded.upload>upload OR excluded.download>download OR excluded.closed_at>closed_at
- OR (observed_at=0 AND excluded.observed_at>0)`,
+ WHERE excluded.upload>upload OR excluded.download>download OR excluded.closed_at>closed_at`,
 		node, c.ID, c.StartedAt, c.SourceIP, c.Inbound, c.Destination, c.Domain, c.User, c.Upload, c.Download, c.ClosedAt, at, host)
 	if err != nil || (c.Upload <= up && c.Download <= down) {
 		return err

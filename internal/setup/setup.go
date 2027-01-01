@@ -10,7 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/user"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,34 +21,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const lockDir = "/run/sing-box-monitor"
-const caddyLog = "/var/log/caddy-naive/access.json"
-
-type installation struct {
-	stateFile, binaryFile, agentUnit, unitFile, service string
-}
-
-func paths(caddy bool) installation {
-	name, after, extra := "sing-box-monitor", "sing-box.service", ""
-	if caddy {
-		name, after, extra = "caddy-naive-monitor", "caddy.service", "SupplementaryGroups=naive-log\n"
-	}
-	unit := name + ".service"
-	stateFile := "/etc/" + name + "/agent.json"
-	binaryFile := "/usr/local/lib/" + name + "/sing-box-monitor"
-	return installation{stateFile, binaryFile, unit, "/etc/systemd/system/" + unit, fmt.Sprintf(agentService, name, after, extra, stateFile, binaryFile)}
-}
+const (
+	agentName  = "sing-box-monitor"
+	lockDir    = "/run/" + agentName
+	stateFile  = "/etc/" + agentName + "/agent.json"
+	binaryFile = "/usr/local/lib/" + agentName + "/" + agentName
+	agentUnit  = agentName + ".service"
+	unitFile   = "/etc/systemd/system/" + agentUnit
+)
 
 const agentService = `[Unit]
-Description=%s Agent
+Description=sing-box-monitor Agent
 Wants=network-online.target
-After=network-online.target %s
+After=network-online.target ` + coreUnit + ` caddy.service
 
 [Service]
 Type=simple
 DynamicUser=yes
-%sLoadCredential=agent.json:%s
-ExecStart=%s agent run --config %%d/agent.json
+LoadCredential=agent.json:` + stateFile + `
+ExecStart=` + binaryFile + ` agent run --config %d/agent.json
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes
@@ -69,7 +60,7 @@ type state struct {
 	Uninstalling  bool   `json:"uninstalling"`
 }
 
-func Run(ctx context.Context, action, rawHub, nodeID, ticket string, caddy bool) error {
+func Run(ctx context.Context, action, rawHub, nodeID, ticket string) error {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return errors.New("installer requires root on Linux with systemd")
 	}
@@ -91,16 +82,13 @@ func Run(ctx context.Context, action, rawHub, nodeID, ticket string, caddy bool)
 	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return errors.New("another Agent install or removal is running")
 	}
-	files := paths(caddy)
-	s, err := load(files.stateFile)
+	s, err := load()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if s != nil && (s.CaddyLog != "") != caddy {
-		return errors.New("unexpected local Agent type")
-	}
-	if s != nil && (s.HubURL != hub || s.NodeID != nodeID) {
-		return errors.New("local Agent belongs to a different node or Hub")
+	s, err = resume(s, action, hub, nodeID)
+	if err != nil {
+		return err
 	}
 	if action == "uninstall" {
 		if s == nil {
@@ -114,32 +102,53 @@ func Run(ctx context.Context, action, rawHub, nodeID, ticket string, caddy bool)
 		return uninstall(ctx, s, ticket)
 	}
 	if s == nil {
-		if caddy {
-			if _, err := user.LookupGroup("naive-log"); err != nil {
-				return fmt.Errorf("check Caddy log group: %w", err)
-			}
-			info, err := os.Stat(caddyLog)
-			if err != nil {
-				return fmt.Errorf("configure Caddy access logging first: %w", err)
-			}
-			if !info.Mode().IsRegular() {
-				return errors.New("expected regular Caddy access log")
-			}
-			s = &state{AgentConfig: wire.AgentConfig{NodeID: nodeID, HubURL: hub, AgentToken: wire.Token(32), MonitorFrom: time.Now().UnixMilli(), CaddyLog: caddyLog}}
-			if err := s.save(); err != nil {
-				return err
-			}
-		} else {
-			s, err = prepare(ctx, hub, nodeID)
-			if err != nil {
-				return err
-			}
+		s, err = prepare(ctx, hub, nodeID)
+		if err != nil {
+			return err
+		}
+		if err := s.save(); err != nil {
+			return err
+		}
+	} else if s.Caddy && !s.Installed && !s.Uninstalling {
+		if err := checkCaddyLog(wire.CaddyLogPath); err != nil {
+			return err
 		}
 	}
 	return install(ctx, s, ticket)
 }
 
-func load(stateFile string) (*state, error) {
+func resume(s *state, action, hub, nodeID string) (*state, error) {
+	if s == nil || (s.HubURL == hub && s.NodeID == nodeID) {
+		// A retry must keep the original token if the enrollment response was lost.
+		return s, nil
+	}
+	if action == "install" && s.HubURL == hub && !s.Enrolled && !s.Installed && !s.Uninstalling {
+		// The Hub may have recreated an unregistered node. Prepare a fresh identity.
+		return nil, nil
+	}
+	return nil, errors.New("local Agent belongs to a different node or Hub")
+}
+
+// The installer runs as root, but the service reads the log as a dynamic user.
+func checkCaddyLog(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0004 == 0 {
+		return fmt.Errorf("expected a regular file readable by other users: %s", path)
+	}
+	dir, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if dir.Mode().Perm()&0001 == 0 {
+		return fmt.Errorf("other users cannot traverse %s", filepath.Dir(path))
+	}
+	return nil
+}
+
+func load() (*state, error) {
 	b, err := os.ReadFile(stateFile)
 	if err != nil {
 		return nil, err
@@ -152,7 +161,6 @@ func load(stateFile string) (*state, error) {
 }
 
 func (s *state) save() error {
-	stateFile := paths(s.CaddyLog != "").stateFile
 	if err := os.MkdirAll(filepath.Dir(stateFile), 0700); err != nil {
 		return err
 	}
@@ -163,18 +171,46 @@ func (s *state) save() error {
 	return writeFile(stateFile, b, 0600, 0, 0)
 }
 
+func detectSources(ctx context.Context, logPath string) (native, caddy bool, err error) {
+	// is-active exits 3 for an inactive unit and 4 for a missing unit.
+	err = exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", coreUnit).Run()
+	native = err == nil
+	if err != nil {
+		var status *exec.ExitError
+		if !errors.As(err, &status) || (status.ExitCode() != 3 && status.ExitCode() != 4) {
+			return false, false, fmt.Errorf("check %s via systemctl: %w", coreUnit, err)
+		}
+	}
+	err = checkCaddyLog(logPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, false, err
+	}
+	caddy = err == nil
+	if !native && !caddy {
+		return false, false, fmt.Errorf("no monitor source: start %s or configure Caddy access logging at %s", coreUnit, logPath)
+	}
+	return native, caddy, nil
+}
+
 func prepare(ctx context.Context, hub, nodeID string) (*state, error) {
-	core, err := discover(ctx)
+	native, caddy, err := detectSources(ctx, wire.CaddyLogPath)
 	if err != nil {
 		return nil, err
 	}
-	address, secret, err := core.existingAPI(ctx)
+	s := &state{AgentConfig: wire.AgentConfig{NodeID: nodeID, HubURL: hub, AgentToken: wire.Token(32),
+		MonitorFrom: time.Now().UnixMilli(), Caddy: caddy}}
+	if !native {
+		return s, nil
+	}
+	s.Core, err = discover(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s := &state{Core: core, AgentConfig: wire.AgentConfig{NodeID: nodeID, HubURL: hub, AgentToken: wire.Token(32),
-		MonitorFrom: time.Now().UnixMilli(), APIAddress: address, APISecret: secret}}
-	if address == "" {
+	s.APIAddress, s.APISecret, err = s.Core.existingAPI(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.APIAddress == "" {
 		if _, err := os.Lstat(s.fragmentPath()); !errors.Is(err, os.ErrNotExist) {
 			if err != nil {
 				return nil, err
@@ -196,7 +232,7 @@ func prepare(ctx context.Context, hub, nodeID string) (*state, error) {
 			return nil, err
 		}
 	}
-	return s, s.save()
+	return s, nil
 }
 
 func (s *state) fragmentPath() string {
@@ -331,16 +367,15 @@ func install(ctx context.Context, s *state, ticket string) error {
 			return err
 		}
 	}
-	files := paths(s.CaddyLog != "")
-	if s.CaddyLog == "" {
+	if s.APIAddress != "" {
 		if err := s.enableAPI(ctx); err != nil {
 			return err
 		}
 	}
-	if err := files.installService(ctx); err != nil {
+	if err := installService(ctx); err != nil {
 		undo, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
-		return errors.Join(err, files.removeService(undo), s.disableAPI(undo, false))
+		return errors.Join(err, removeService(undo), s.disableAPI(undo, false))
 	}
 	s.Installed = true
 	if err := s.save(); err != nil {
@@ -350,8 +385,8 @@ func install(ctx context.Context, s *state, ticket string) error {
 	return nil
 }
 
-func (f installation) installService(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(f.binaryFile), 0755); err != nil {
+func installService(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Dir(binaryFile), 0755); err != nil {
 		return err
 	}
 	self, err := os.Executable()
@@ -363,25 +398,25 @@ func (f installation) installService(ctx context.Context) error {
 		return err
 	}
 	defer input.Close()
-	if err := writeAtomic(f.binaryFile, input, 0755, 0, 0); err != nil {
+	if err := writeAtomic(binaryFile, input, 0755, 0, 0); err != nil {
 		return err
 	}
-	if err := writeFile(f.unitFile, []byte(f.service), 0644, 0, 0); err != nil {
+	if err := writeFile(unitFile, []byte(agentService), 0644, 0, 0); err != nil {
 		return err
 	}
 	if err := systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
-	return systemctl(ctx, "enable", "--now", f.agentUnit)
+	return systemctl(ctx, "enable", "--now", agentUnit)
 }
 
-func (f installation) removeService(ctx context.Context) error {
-	_, err := os.Stat(f.unitFile)
+func removeService(ctx context.Context) error {
+	_, err := os.Stat(unitFile)
 	if err == nil {
-		if err := systemctl(ctx, "disable", "--now", f.agentUnit); err != nil {
+		if err := systemctl(ctx, "disable", "--now", agentUnit); err != nil {
 			return err
 		}
-		if err := os.Remove(f.unitFile); err != nil {
+		if err := os.Remove(unitFile); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -390,7 +425,7 @@ func (f installation) removeService(ctx context.Context) error {
 	if err := systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
-	if err := os.Remove(f.binaryFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(binaryFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -406,8 +441,7 @@ func uninstall(ctx context.Context, s *state, ticket string) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	files := paths(s.CaddyLog != "")
-	if err := files.removeService(ctx); err != nil {
+	if err := removeService(ctx); err != nil {
 		return err
 	}
 	if err := s.disableAPI(ctx, false); err != nil {
@@ -417,7 +451,7 @@ func uninstall(ctx context.Context, s *state, ticket string) error {
 	if _, err := wire.PostJSON(ctx, client(), s.HubURL+"/api/v1/uninstall", "", request); err != nil {
 		return fmt.Errorf("confirm removal with Hub (run the same command again): %w", err)
 	}
-	if err := os.Remove(files.stateFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(stateFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	fmt.Println("Agent removed. Hub deleted this node and its connection history.")

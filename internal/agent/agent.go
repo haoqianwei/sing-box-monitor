@@ -31,13 +31,13 @@ func Run(ctx context.Context, config wire.AgentConfig) error {
 	if config.NodeID == "" || config.AgentToken == "" || config.MonitorFrom <= 0 {
 		return errors.New("Agent configuration is missing enrollment data")
 	}
-	b := newBacklog()
+	hasAPI := config.APIAddress != ""
+	if !hasAPI && !config.Caddy {
+		return errors.New("Agent configuration has no enabled collector")
+	}
+	b := newBacklog(hasAPI, config.Caddy)
 	var watchers sync.WaitGroup
-	if config.CaddyLog != "" {
-		ready := make(chan struct{})
-		watchers.Go(func() { watchCaddy(ctx, config, b, ready) })
-		<-ready
-	} else {
+	if hasAPI {
 		native, err := singbox.Dial(config.APIAddress, config.APISecret)
 		if err != nil {
 			return err
@@ -61,6 +61,13 @@ func Run(ctx context.Context, config wire.AgentConfig) error {
 				}
 			}, resetStatus)
 		})
+	}
+	if config.Caddy {
+		ready := make(chan struct{})
+		watchers.Go(func() { watchCaddy(ctx, config, b, ready) })
+		if !hasAPI {
+			<-ready
+		}
 	}
 	httpClient := &http.Client{
 		Timeout: 8 * time.Second,

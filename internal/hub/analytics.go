@@ -16,10 +16,10 @@ type bucket struct {
 }
 
 type overview struct {
-	Rows                              int
-	Upload, Download, Today, Peak     int64
-	Sources, Measured, Online, Active int
-	Trend                             []bucket
+	Rows                          int
+	Upload, Download, Today, Peak int64
+	Sources, Online, Active       int
+	Trend                         []bucket
 }
 
 func bytesText(n int64) string {
@@ -76,7 +76,7 @@ func (s *store) overview(ctx context.Context, f filters, now time.Time, span, vi
 	if group, ok := rankGroup[view]; ok {
 		count = "count(distinct " + group + ")"
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT count(distinct c.source_ip),count(nullif(c.observed_at,0)),`+count+matchSQL, f.args()...).Scan(&o.Sources, &o.Measured, &o.Rows)
+	err := s.db.QueryRowContext(ctx, `SELECT count(distinct c.source_ip),`+count+matchSQL, f.args()...).Scan(&o.Sources, &o.Rows)
 	if err != nil {
 		return o, err
 	}
@@ -142,7 +142,7 @@ func (s *store) ranking(ctx context.Context, f filters, view string) ([]rankRow,
    GROUP BY m.node_id,m.connection_id,m.started_at
  )
  SELECT label,group_concat(distinct name),min(started_at),max(max(started_at,observed_at)) AS last_at,
-   count(*),count(distinct source_ip),count(nullif(observed_at,0)),coalesce(sum(up),0),coalesce(sum(down),0)
+   count(*),count(distinct source_ip),coalesce(sum(up),0),coalesce(sum(down),0)
  FROM usage GROUP BY label ORDER BY total(up)+total(down) DESC,last_at DESC,label LIMIT ? OFFSET ?`, f.paged(rankSize)...)
 	if err != nil {
 		return nil, err
@@ -152,7 +152,7 @@ func (s *store) ranking(ctx context.Context, f filters, view string) ([]rankRow,
 	var ips []string
 	for rows.Next() {
 		var r rankRow
-		if err := rows.Scan(&r.Label, &r.Nodes, &r.First, &r.Last, &r.Count, &r.Sources, &r.Measured, &r.Upload, &r.Download); err != nil {
+		if err := rows.Scan(&r.Label, &r.Nodes, &r.First, &r.Last, &r.Count, &r.Sources, &r.Upload, &r.Download); err != nil {
 			return nil, err
 		}
 		result = append(result, r)
@@ -175,7 +175,7 @@ func (s *store) ranking(ctx context.Context, f filters, view string) ([]rankRow,
 
 func (s *store) connections(ctx context.Context, f filters) ([]connectionRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT n.name,c.started_at,c.source_ip,c.inbound,c.destination,c.domain,
- c.username,c.upload,c.download,c.closed_at,c.observed_at`+matchSQL+
+ c.username,c.upload,c.download,c.closed_at`+matchSQL+
 		`ORDER BY c.started_at DESC,c.node_id,c.connection_id LIMIT ? OFFSET ?`, f.paged(pageSize)...)
 	if err != nil {
 		return nil, err
@@ -184,7 +184,7 @@ func (s *store) connections(ctx context.Context, f filters) ([]connectionRow, er
 	var result []connectionRow
 	for rows.Next() {
 		var r connectionRow
-		if err := rows.Scan(&r.Node, &r.StartedAt, &r.SourceIP, &r.Inbound, &r.Destination, &r.Domain, &r.User, &r.Upload, &r.Download, &r.ClosedAt, &r.ObservedAt); err != nil {
+		if err := rows.Scan(&r.Node, &r.StartedAt, &r.SourceIP, &r.Inbound, &r.Destination, &r.Domain, &r.User, &r.Upload, &r.Download, &r.ClosedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, r)

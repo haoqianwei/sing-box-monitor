@@ -54,6 +54,7 @@ type accessLog struct {
 	offset   int64
 	partial  []byte
 	skipping bool
+	pending  *wire.Connection
 }
 
 func (l *accessLog) close() {
@@ -66,6 +67,11 @@ func (l *accessLog) close() {
 // Drain the old inode before switching to a rotated log. A restart replays
 // the current file using stable IDs, so Hub retries don't inflate traffic.
 func (l *accessLog) poll(ctx context.Context, path string, from int64, b *backlog) error {
+	// Log replay can wait. Leave a batch free for live sing-box events.
+	limit := wire.QueueSize
+	if b.hasAPI {
+		limit -= wire.BatchSize
+	}
 	for {
 		if l.file == nil {
 			f, err := os.Open(path)
@@ -75,16 +81,20 @@ func (l *accessLog) poll(ctx context.Context, path string, from int64, b *backlo
 			l.file = f
 			l.reader = bufio.NewReaderSize(f, 64<<10)
 		}
-		for ctx.Err() == nil && b.size() < wire.QueueSize {
+		for ctx.Err() == nil {
+			if l.pending != nil {
+				if !b.tryPush(*l.pending, limit) {
+					break
+				}
+				l.pending = nil
+			}
 			part, err := l.reader.ReadSlice('\n')
 			l.offset += int64(len(part))
 			if !l.skipping {
 				if len(l.partial)+len(part) > 256<<10 {
 					l.skipping = true
 					l.partial = nil
-					b.mu.Lock()
-					b.dropped++
-					b.mu.Unlock()
+					b.drop()
 				} else {
 					l.partial = append(l.partial, part...)
 				}
@@ -100,7 +110,7 @@ func (l *accessLog) poll(ctx context.Context, path string, from int64, b *backlo
 			}
 			if !l.skipping {
 				if c, ok := caddyConnection(l.partial, from); ok {
-					b.push(c)
+					l.pending = &c
 				}
 			}
 			l.partial = l.partial[:0]
@@ -114,7 +124,7 @@ func (l *accessLog) poll(ctx context.Context, path string, from int64, b *backlo
 		if err != nil {
 			return err
 		}
-		if ctx.Err() != nil || b.size() >= wire.QueueSize || (os.SameFile(current, opened) && current.Size() >= l.offset) {
+		if ctx.Err() != nil || l.pending != nil || (os.SameFile(current, opened) && current.Size() >= l.offset) {
 			return nil
 		}
 		l.close()
@@ -126,7 +136,7 @@ func watchCaddy(ctx context.Context, cfg wire.AgentConfig, b *backlog, ready cha
 	defer log.close()
 	var failed bool
 	for {
-		err := log.poll(ctx, cfg.CaddyLog, cfg.MonitorFrom, b)
+		err := log.poll(ctx, wire.CaddyLogPath, cfg.MonitorFrom, b)
 		if err != nil {
 			if !failed {
 				slog.Warn("Caddy access log unavailable", "error", err)
@@ -134,12 +144,11 @@ func watchCaddy(ctx context.Context, cfg wire.AgentConfig, b *backlog, ready cha
 			if !errors.Is(err, os.ErrNotExist) {
 				log.close()
 			}
+			b.setCaddyStatus(time.Time{})
+		} else {
+			b.setCaddyStatus(time.Now())
 		}
 		failed = err != nil
-		b.mu.Lock()
-		b.connected = !failed
-		b.statusAt = time.Now()
-		b.mu.Unlock()
 		if ready != nil {
 			close(ready)
 			ready = nil

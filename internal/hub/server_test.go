@@ -61,16 +61,24 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 	}
 	res, err = browser.PostForm(ts.URL+"/admin/nodes", url.Values{"name": {"test-node"}, "csrf": {csrf[1]}})
 	panel = html.UnescapeString(responseBody(t, res, err, http.StatusOK))
-	install := regexp.MustCompile(` install '[^']+' '([A-Za-z0-9_-]{24})' '([A-Za-z0-9_-]{43})'`).FindStringSubmatch(panel)
+	installCommand := regexp.MustCompile(regexp.QuoteMeta("curl -fsSL "+ts.URL+"/install.sh | sh -s -- --server "+ts.URL+" --token ") + `([A-Za-z0-9_-]{24})\.([A-Za-z0-9_-]{43})`)
+	install := installCommand.FindStringSubmatch(panel)
 	if len(install) != 3 {
 		t.Fatal("could not find the generated install command")
 	}
 	nodeID, ticket := install[1], install[2]
 	command := exec.Command("sh", "-n")
-	command.Stdin = strings.NewReader(h.command("install", nodeID, ticket))
+	command.Stdin = strings.NewReader(install[0])
 	if out, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("generated install command has invalid shell syntax: %v (%s)", err, out)
 	}
+
+	res, err = browser.PostForm(ts.URL+"/admin/nodes/"+nodeID+"/renew", url.Values{"csrf": {csrf[1]}})
+	renewed := installCommand.FindStringSubmatch(html.UnescapeString(responseBody(t, res, err, http.StatusOK)))
+	if len(renewed) != 3 || renewed[1] != nodeID || renewed[2] == ticket {
+		t.Fatal("expected a fresh install token for the same node")
+	}
+	ticket = renewed[2]
 
 	now := time.Now()
 	enrollment := wire.Enrollment{NodeID: nodeID, Ticket: ticket, AgentToken: wire.Token(32), MonitorFrom: now.Add(-time.Minute).UnixMilli()}
@@ -91,11 +99,25 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 		{ID: "test-connection", SourceIP: "[2001:db8::1]:30600", StartedAt: now.UnixMilli(),
 			Inbound: "vless", Destination: "203.0.113.42:443", Domain: "target.example",
 			User: "alice", ObservedAt: now.UnixMilli(), Download: 2048, Upload: 1024},
-		{ID: "previous-enrollment", SourceIP: "198.51.100.20", StartedAt: now.Add(-2 * time.Minute).UnixMilli()},
+		{ID: "previous-enrollment", SourceIP: "198.51.100.20", StartedAt: now.Add(-2 * time.Minute).UnixMilli(), ObservedAt: now.UnixMilli()},
 	}}
 	invalid := report.Connections[0]
+	invalid.ObservedAt = 0
+	post("/api/v1/report", enrollment.AgentToken, wire.Report{Connections: []wire.Connection{invalid}}, http.StatusBadRequest)
+	invalid = report.Connections[0]
 	invalid.User = strings.Repeat("x", 513)
 	post("/api/v1/report", enrollment.AgentToken, wire.Report{Connections: []wire.Connection{invalid}}, http.StatusBadRequest)
+	res, err = browser.Get(ts.URL + "/?range=24h")
+	if body := responseBody(t, res, err, http.StatusOK); !strings.Contains(body, "当前范围内暂无连接") || !strings.Contains(body, "<dd>—</dd>") {
+		t.Fatal("empty dashboard should not report measured traffic")
+	}
+	zero := report.Connections[0]
+	zero.Upload, zero.Download = 0, 0
+	post("/api/v1/report", enrollment.AgentToken, wire.Report{Connections: []wire.Connection{zero}}, http.StatusNoContent)
+	res, err = browser.Get(ts.URL + "/?range=24h")
+	if body := responseBody(t, res, err, http.StatusOK); !strings.Contains(body, "这段时间内没有流量") || !strings.Contains(body, "<dd>0 B</dd>") || !strings.Contains(body, "<td><strong>0 B</strong></td>") {
+		t.Fatal("zero-byte connection should show zero traffic in the summary and ranking")
+	}
 	for range 2 {
 		post("/api/v1/report", enrollment.AgentToken, report, http.StatusNoContent)
 	}
@@ -125,7 +147,7 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 
 	res, err = browser.PostForm(ts.URL+"/admin/nodes/"+nodeID+"/uninstall", url.Values{"csrf": {csrf[1]}})
 	panel = html.UnescapeString(responseBody(t, res, err, http.StatusOK))
-	removal := regexp.MustCompile(` uninstall '[^']+' '[A-Za-z0-9_-]{24}' '([A-Za-z0-9_.-]+)'`).FindStringSubmatch(panel)
+	removal := regexp.MustCompile(` --uninstall --server ` + regexp.QuoteMeta(ts.URL) + ` --token ([A-Za-z0-9_.-]+)`).FindStringSubmatch(panel)
 	if len(removal) != 2 {
 		t.Fatal("could not find the generated uninstall command")
 	}
@@ -145,7 +167,7 @@ func TestHubLifecycleAndTargetDetails(t *testing.T) {
 	}
 	res, err = browser.PostForm(ts.URL+"/admin/nodes", url.Values{"name": {"test-node"}, "csrf": {csrf[1]}})
 	panel = html.UnescapeString(responseBody(t, res, err, http.StatusOK))
-	reinstalled := regexp.MustCompile(` install '[^']+' '([A-Za-z0-9_-]{24})' '([A-Za-z0-9_-]{43})'`).FindStringSubmatch(panel)
+	reinstalled := installCommand.FindStringSubmatch(panel)
 	if len(reinstalled) != 3 || reinstalled[1] == nodeID {
 		t.Fatal("recreated node should have a separate identity")
 	}
@@ -164,7 +186,7 @@ func TestReportsCannotRecreateRemovedNode(t *testing.T) {
 	t.Cleanup(func() { s.db.Close() })
 	ctx := t.Context()
 	now := time.Now()
-	n, ticket, err := s.addNode(ctx, "race-test", false, now)
+	n, ticket, err := s.addNode(ctx, "race-test", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +198,7 @@ func TestReportsCannotRecreateRemovedNode(t *testing.T) {
 	var work sync.WaitGroup
 	for i := range 12 {
 		work.Go(func() {
-			report := wire.Report{Connections: []wire.Connection{{ID: strconv.Itoa(i), StartedAt: now.UnixMilli(), SourceIP: "192.0.2.101"}}}
+			report := wire.Report{Connections: []wire.Connection{{ID: strconv.Itoa(i), StartedAt: now.UnixMilli(), ObservedAt: now.UnixMilli(), SourceIP: "192.0.2.101"}}}
 			if err := s.report(ctx, token, report, now); err != nil && !errors.Is(err, errRejected) {
 				t.Error(err)
 			}
@@ -221,7 +243,7 @@ func TestDashboardPagination(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
 	for _, name := range []string{"akko", "hhost", "lax4"} {
-		n, ticket, err := h.store.addNode(ctx, name, false, now)
+		n, ticket, err := h.store.addNode(ctx, name, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,32 +290,23 @@ func TestDashboardPagination(t *testing.T) {
 	}
 }
 
-func TestCaddyCommands(t *testing.T) {
-	h, err := newServer(Config{DataDir: t.TempDir(), PublicURL: "http://localhost:8080", Password: "test-admin-password"})
+func TestReopenStore(t *testing.T) {
+	dir := t.TempDir()
+	s, err := openStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.store.db.Close()
-	r := httptest.NewRequest("POST", "/admin/nodes", nil)
-	r.PostForm = url.Values{"name": {"edge-naive"}, "source": {"caddy"}}
-	w := httptest.NewRecorder()
-	h.add(w, r, "csrf")
-	if !strings.Contains(w.Body.String(), " install-caddy ") {
-		t.Fatal("Caddy install command missing")
+	n, _, err := s.addNode(t.Context(), "edge", time.Now())
+	if err := errors.Join(err, s.db.Close()); err != nil {
+		t.Fatal(err)
 	}
-	nodes, err := h.store.nodes(t.Context())
-	if err != nil || len(nodes) != 1 || !nodes[0].Caddy {
-		t.Fatalf("unexpected nodes %v: %v", nodes, err)
+	s, err = openStore(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	r.SetPathValue("id", nodes[0].ID)
-	w = httptest.NewRecorder()
-	h.renew(w, r, "csrf")
-	if !strings.Contains(w.Body.String(), " install-caddy ") {
-		t.Fatal("renewal switched collector")
-	}
-	w = httptest.NewRecorder()
-	h.uninstall(w, r, "csrf")
-	if !strings.Contains(w.Body.String(), " uninstall-caddy ") {
-		t.Fatal("uninstall switched collector")
+	defer s.db.Close()
+	nodes, err := s.nodes(t.Context())
+	if err != nil || len(nodes) != 1 || nodes[0].ID != n.ID {
+		t.Fatalf("unexpected nodes after reopen: %v (%v)", nodes, err)
 	}
 }

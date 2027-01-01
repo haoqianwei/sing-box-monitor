@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS nodes (
+CREATE TABLE nodes (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     created_at INTEGER NOT NULL,
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     uninstall_requested INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS connections (
+CREATE TABLE connections (
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     connection_id TEXT NOT NULL,
     started_at INTEGER NOT NULL,
@@ -21,23 +21,29 @@ CREATE TABLE IF NOT EXISTS connections (
     inbound TEXT NOT NULL,
     destination TEXT NOT NULL,
     domain TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    upload INTEGER NOT NULL DEFAULT 0,
+    download INTEGER NOT NULL DEFAULT 0,
+    closed_at INTEGER NOT NULL DEFAULT 0,
+    observed_at INTEGER NOT NULL,
+    host TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (node_id, connection_id, started_at)
 ) WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS connections_time ON connections(started_at);
-CREATE INDEX IF NOT EXISTS connections_source ON connections(source_ip, started_at);
+CREATE INDEX connections_time ON connections(started_at);
+CREATE INDEX connections_source ON connections(source_ip, started_at);
 
-CREATE TABLE IF NOT EXISTS admin_sessions (
+CREATE TABLE admin_sessions (
     hash TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS settings (
+CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS ip_info (
+CREATE TABLE ip_info (
     ip TEXT PRIMARY KEY,
     country TEXT NOT NULL DEFAULT '',
     region TEXT NOT NULL DEFAULT '',
@@ -47,4 +53,17 @@ CREATE TABLE IF NOT EXISTS ip_info (
     updated_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS ip_info_updated ON ip_info(updated_at);
+CREATE INDEX ip_info_updated ON ip_info(updated_at);
+
+CREATE TABLE traffic (
+    node_id TEXT NOT NULL,
+    connection_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    hour INTEGER NOT NULL,
+    upload INTEGER NOT NULL,
+    download INTEGER NOT NULL,
+    PRIMARY KEY (node_id, connection_id, started_at, hour),
+    FOREIGN KEY (node_id, connection_id, started_at)
+        REFERENCES connections(node_id, connection_id, started_at) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX traffic_hour ON traffic(hour);

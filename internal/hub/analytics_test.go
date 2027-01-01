@@ -15,7 +15,7 @@ func TestHourlyTrafficAndRankings(t *testing.T) {
 	}
 	defer s.db.Close()
 	now := time.Date(2026, 12, 17, 1, 10, 0, 0, zone)
-	n, ticket, err := s.addNode(ctx, "HK", false, now)
+	n, ticket, err := s.addNode(ctx, "HK", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestPruneKeepsLongConnectionCounters(t *testing.T) {
 	defer s.db.Close()
 	now := time.Date(2026, 12, 22, 13, 30, 0, 0, zone)
 	start := now.Add(-historyWindow - 2*time.Hour)
-	n, ticket, err := s.addNode(ctx, "long", false, start)
+	n, ticket, err := s.addNode(ctx, "long", start)
 	if err != nil {
 		t.Fatal(err)
 	}

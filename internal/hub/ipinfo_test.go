@@ -2,13 +2,11 @@ package hub
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -230,7 +228,7 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 	responseBody(t, res, err, http.StatusSeeOther)
 
 	now := time.Now()
-	node, ticket, err := h.store.addNode(ctx, "edge-01", false, now)
+	node, ticket, err := h.store.addNode(ctx, "edge-01", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,8 +237,8 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := wire.Report{Connections: []wire.Connection{
-		{ID: "c1", SourceIP: "8.8.8.8", StartedAt: now.UnixMilli(), Inbound: "vless", Destination: "1.1.1.1:443"},
-		{ID: "c2", SourceIP: "127.0.0.1", StartedAt: now.UnixMilli(), Inbound: "socks", Destination: "1.1.1.1:443"},
+		{ID: "c1", SourceIP: "8.8.8.8", StartedAt: now.UnixMilli(), ObservedAt: now.UnixMilli(), Inbound: "vless", Destination: "1.1.1.1:443"},
+		{ID: "c2", SourceIP: "127.0.0.1", StartedAt: now.UnixMilli(), ObservedAt: now.UnixMilli(), Inbound: "socks", Destination: "1.1.1.1:443"},
 	}}
 	if code, err := wire.PostJSON(t.Context(), ts.Client(), ts.URL+"/api/v1/report", enroll.AgentToken, report); code != http.StatusNoContent || err != nil {
 		t.Fatalf("report failed: %d %v", code, err)
@@ -272,46 +270,6 @@ func TestDashboardAndIPInfoEndpoint(t *testing.T) {
 		if !strings.Contains(summary, want) {
 			t.Errorf("dashboard sources view missing %q", want)
 		}
-	}
-}
-
-func TestMigrateV1ToV4(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "monitor.db")
-	rawDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v1Schema := `
-		CREATE TABLE nodes (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at INTEGER NOT NULL, enroll_hash TEXT, enroll_until INTEGER, agent_hash TEXT UNIQUE, monitor_from INTEGER, last_seen INTEGER, stream_ok INTEGER NOT NULL DEFAULT 0, active INTEGER, dropped INTEGER NOT NULL DEFAULT 0, uninstall_requested INTEGER);
-		CREATE TABLE connections (node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, connection_id TEXT NOT NULL, started_at INTEGER NOT NULL, source_ip TEXT NOT NULL, inbound TEXT NOT NULL, destination TEXT NOT NULL, domain TEXT NOT NULL, PRIMARY KEY (node_id, connection_id, started_at)) WITHOUT ROWID;
-		CREATE TABLE admin_sessions (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
-		CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		PRAGMA user_version=1;
-	`
-	if _, err := rawDB.Exec(v1Schema); err != nil {
-		rawDB.Close()
-		t.Fatal(err)
-	}
-	rawDB.Close()
-
-	s, err := openStore(dir)
-	if err != nil {
-		t.Fatalf("openStore failed to migrate v1 database: %v", err)
-	}
-	t.Cleanup(func() { s.db.Close() })
-
-	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
-		t.Fatalf("expected user_version 4, got %d (%v)", version, err)
-	}
-	now := time.Now().UnixMilli()
-	if err := s.saveIPInfo(t.Context(), "8.8.8.8", ipInfo{Country: "美国", ISP: "Google LLC", ASN: 15169, UpdatedAt: now}); err != nil {
-		t.Fatalf("saveIPInfo after migration failed: %v", err)
-	}
-	infos, err := s.getIPInfos(t.Context(), []string{"8.8.8.8"})
-	if err != nil || infos["8.8.8.8"].ASN != 15169 {
-		t.Fatalf("getIPInfos after migration returned %+v (%v)", infos, err)
 	}
 }
 
